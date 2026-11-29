@@ -4,6 +4,7 @@ const emit = (message: object) => process.stdout.write(JSON.stringify(message) +
 let threadId = ''
 let turnNumber = 0
 let activeTurn = ''
+let pendingStart: (() => void) | undefined
 let pendingApproval = ''
 let childTurn = ''
 let resolveMcpDuringLookup: { requestId: string; threadId: string; turnId: string } | undefined
@@ -143,6 +144,20 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     case 'turn/start': {
       activeTurn = 'turn-' + ++turnNumber
+      if (params.input[0].text === 'await-steer-before-start-reply') {
+        const idBeforeReply = activeTurn
+        emit({ method: 'turn/started', params: { threadId, turn: { id: idBeforeReply } } })
+        const timer = setTimeout(() => {
+          pendingStart = undefined
+          emit({ method: 'turn/completed', params: { threadId, turn: { id: idBeforeReply, status: 'failed' } } })
+          respond({ turn: { id: idBeforeReply } })
+        }, 400)
+        pendingStart = () => {
+          clearTimeout(timer)
+          respond({ turn: { id: idBeforeReply } })
+        }
+        break
+      }
       if (params.input[0].text === 'report effort') {
         respond({ turn: { id: activeTurn } })
         emit({ method: 'item/completed', params: {
@@ -280,6 +295,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'turn/steer':
       if (params.expectedTurnId !== activeTurn || params.threadId !== threadId) break
       respond({ turnId: activeTurn })
+      if (pendingStart) {
+        emit({ method: 'item/completed', params: { threadId, turnId: activeTurn,
+          item: { type: 'agentMessage', phase: 'final_answer', text: params.input[0].text },
+        } })
+        emit({ method: 'turn/completed', params: { threadId, turn: { id: activeTurn, status: 'completed' } } })
+        pendingStart()
+        pendingStart = undefined
+        break
+      }
       emit({ method: 'item/completed', params: {
         threadId, turnId: activeTurn,
         item: { type: 'agentMessage', phase: 'commentary', text: 'Follow-up: ' + params.input[0].text },
