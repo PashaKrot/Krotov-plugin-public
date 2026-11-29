@@ -57,6 +57,8 @@ type Execution = {
 
 type Turn = Execution & {
   stop: boolean
+  completed?: boolean
+  onStarted?: (id: string) => void
   compacting?: true
   lastText: string
   finalText?: string
@@ -313,6 +315,7 @@ export class CodexSession {
 
   async run(text: string, imagePaths: readonly string[] = [], onStarted?: (turnId: string) => void): Promise<Result> {
     return this.withTurn(async (threadId, turn) => {
+      turn.onStarted = onStarted
       const model = this.settings.selectedModel?.() ?? this.settings.model
       const selectedEffort = this.settings.selectedReasoningEffort?.()
       const catalog = this.modelCatalog ?? await this.models().catch(() => [])
@@ -335,7 +338,6 @@ export class CodexSession {
       })
       const id = object(response.turn).id
       if (typeof id !== 'string') throw new Error('Codex did not return a turn ID')
-      onStarted?.(id)
       if (model) this.model = model
       if (!turn.id) this.setTurnId(turn, id)
     })
@@ -348,12 +350,12 @@ export class CodexSession {
 
   get steerableTurn(): string | undefined {
     const turn = this.active ?? this.goalTurn
-    return turn?.stop || turn?.compacting ? undefined : turn?.id
+    return turn?.stop || turn?.compacting || turn?.completed ? undefined : turn?.id
   }
 
   async steer(text: string, messageId: number, imagePaths: readonly string[] = [], expected = this.steerableTurn): Promise<boolean> {
     const turn = this.active ?? this.goalTurn
-    if (!turn?.id || turn.id !== expected || turn.stop || turn.compacting) return false
+    if (!turn?.id || turn.id !== expected || turn.stop || turn.compacting || turn.completed) return false
     await this.rpc.request('turn/steer', {
       threadId: turn.threadId,
       expectedTurnId: turn.id,
@@ -556,12 +558,14 @@ export class CodexSession {
       const turn = object(params.turn)
       if (active.id && turn.id !== active.id) return
       const status = turn.status === 'completed' || turn.status === 'interrupted' ? turn.status : 'failed'
+      active.completed = true
       active.finish({ status, text: active.finalText ?? active.lastText })
     }
   }
 
   private setTurnId(turn: Turn, id: string): void {
     turn.id = id
+    turn.onStarted?.(id)
     if (turn.stop) {
       void this.rpc.request('turn/interrupt', { threadId: turn.threadId, turnId: id }).catch(() => undefined)
     }

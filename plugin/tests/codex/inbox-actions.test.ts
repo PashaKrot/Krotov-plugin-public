@@ -162,3 +162,41 @@ test('scopes pin, reaction and edit to the private quoted message and protects s
     ['react', '100', 7, '👍'],
   ])
 })
+
+test('steers early text in arrival order and groups the unhandled tail', () => {
+  const root = mkdtempSync(join(tmpdir(), 'krot-early-followups-'))
+  try {
+    let inbox = new CodexInbox(root, owner.id)
+    inbox.receive(message(7, { text: 'Intro' }))
+    expect(inbox.take()?.map(item => item.message_id)).toEqual([7])
+    for (const id of [8, 9, 10, 11, 12]) inbox.receive(message(id, { text: 'Forward ' + id }))
+    inbox = new CodexInbox(root, owner.id)
+    const eligible = (item: Message) => item.message_id > 0 && !!item.text && !item.reply_to_message
+    expect(inbox.claimQueuedText(eligible)?.map(item => item.message_id)).toEqual([8])
+    expect(inbox.claimQueuedText(eligible)).toBeUndefined()
+    inbox.finishFollowUp(8)
+    expect(inbox.claimQueuedText(eligible)?.map(item => item.message_id)).toEqual([9])
+    inbox.finishFollowUp(9, true)
+    inbox.finish(7)
+    expect(inbox.take(eligible)?.map(item => item.message_id)).toEqual([9, 10, 11, 12])
+  } finally { rmSync(root, { force: true, recursive: true }) }
+})
+
+test('does not bypass an older quoted message or merge across a synthetic task', () => {
+  const root = mkdtempSync(join(tmpdir(), 'krot-ordered-followups-'))
+  try {
+    const inbox = new CodexInbox(root, owner.id)
+    const eligible = (item: Message) => item.message_id > 0 && !!item.text && !item.reply_to_message
+    inbox.receive(message(7, { text: 'Intro' }))
+    inbox.take()
+    inbox.receive(message(8, { text: 'Quoted update', reply_to_message: message(6) }))
+    inbox.receive(message(9, { text: 'Forward' }))
+    inbox.receive(message(-10, { text: 'Synthetic task' }))
+    inbox.receive(message(11, { text: 'Another text' }))
+    expect(inbox.claimQueuedText(eligible)).toBeUndefined()
+    inbox.finish(7)
+    expect(inbox.take(eligible)?.map(item => item.message_id)).toEqual([8])
+    inbox.finish(8)
+    expect(inbox.take(eligible)?.map(item => item.message_id)).toEqual([9])
+  } finally { rmSync(root, { force: true, recursive: true }) }
+})

@@ -443,3 +443,27 @@ test('risky mode silently accepts only a routine local command and keeps the ori
   expect(seen.map(request => request.kind)).toEqual(['command', 'command', 'network'])
   expect(seen[0]?.target).toContain('rm -r')
 })
+
+test('publishes a usable turn ID from the start notification without waiting for its RPC reply', async () => {
+  const session = fixture().create()
+  await session.initialize()
+  const started: string[] = []
+  let steered: Promise<boolean> | undefined
+  const running = session.run('await-steer-before-start-reply', [], id => {
+    started.push(id)
+    steered = session.steer('Early Telegram update', 42).catch(() => false)
+  })
+  expect(await running).toEqual({ status: 'completed', text: 'Early Telegram update' })
+  expect(await steered).toBe(true)
+  expect(started).toHaveLength(1)
+})
+
+test('does not expose a turn which finished before its start RPC reply', async () => {
+  const session = fixture().create()
+  await session.initialize()
+  const observed: (string | undefined)[] = []
+  expect(await session.run('finished before start reply', [], () => {
+    observed.push(session.steerableTurn)
+  })).toEqual({ status: 'completed', text: 'finished before start reply' })
+  expect(observed).toEqual([undefined])
+})

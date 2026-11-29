@@ -1324,11 +1324,38 @@ async function main(): Promise<void> {
       }
     }
 
+    let rejectedSteerTurn: string | undefined
+    let queueNoticeSent = false
+
+    function queuedText(message: Message): boolean {
+      return message.message_id > 0 && !!message.text?.trim() && !message.reply_to_message &&
+        !message.media_group_id && !(selfRestartEnabled && ownerRequestedBridgeRestart(restartOwnerText(message), !proxy))
+    }
+
+    function steerQueuedText(): boolean {
+      const turn = codex.steerableTurn
+      if (stopping || recoveringInbox || !turn || turn === rejectedSteerTurn) return false
+      if (inbox.uncertainFollowUp) return true
+      try {
+        const messages = inbox.claimQueuedText(queuedText)
+        if (!messages) return false
+        void steerClaimed(messages, turn, true).catch(() => log.warn('Could not route queued Telegram text'))
+        return true
+      } catch {
+        log.warn('Could not claim queued Telegram text')
+        return false
+      }
+    }
+
     function resumeInbox(message?: Message): void {
       if (stopping) return
       const waiting = !!task || goalActive || externalQuestion
       startNext()
-      if (!waiting) return
+      if (!waiting || steerQueuedText() || queueNoticeSent) return
+      // A turn starting up can consume pending text once its ID arrives.
+      if (message && queuedText(message) && inbox.active?.outcome.stage !== 'ready' &&
+          !codex.steerableTurn && task && !externalQuestion) return
+      queueNoticeSent = true
       const notice = () => stopping ? undefined :
         send('Сообщение в очереди. Возьму его после текущей задачи.').catch(() => undefined)
       if (!message || message.message_id <= 0) { void notice(); return }
@@ -1341,7 +1368,7 @@ async function main(): Promise<void> {
       albums.push(id, message, () => {
         try {
           const turnId = codex.steerableTurn
-          const batch = !stopping && !recoveringInbox && turnId ? inbox.claimAlbumFollowUp(id) : undefined
+          const batch = !stopping && !recoveringInbox && turnId && inbox.size === 0 ? inbox.claimAlbumFollowUp(id) : undefined
           if (batch && turnId) {
             void steerClaimed(batch, turnId).catch(() => log.warn('Could not route Telegram album'))
             return
@@ -1380,13 +1407,13 @@ async function main(): Promise<void> {
           const enqueue = !consumed
           inbox.finishFollowUp(id, enqueue)
           if (enqueue) resumeInbox(message)
-          else startNext()
+          else if (!steerQueuedText()) startNext()
         }
       })().catch(() => log.warn('Could not finish a Telegram side question'))
       return true
     }
 
-    async function steerClaimed(messages: Message[], turnId: string): Promise<void> {
+    async function steerClaimed(messages: Message[], turnId: string, fromQueue = false): Promise<void> {
       const id = messages[0]!.message_id
       const epoch = stopEpoch
       let accepted = false
@@ -1423,11 +1450,12 @@ async function main(): Promise<void> {
       if (stopping) return
       if (!accepted && completedRequest && epoch === stopEpoch && messages.length === 1 &&
           launchSideReply(messages[0]!, epoch)) return
+      if (fromQueue && !accepted) rejectedSteerTurn = turnId
       inbox.finishFollowUp(id, !accepted)
       if (accepted) {
         if (id > 0) void watcher.maybeAutoReply({ chatId: ownerChat, messageId: id })
         log.info('Codex active turn received a Telegram follow-up', { album: messages.length > 1 })
-        startNext()
+        if (!steerQueuedText()) startNext()
       } else resumeInbox(messages[0])
     }
 
@@ -1531,7 +1559,7 @@ async function main(): Promise<void> {
           if (outcome === 'accepted' && launchSideReply(ctx.message, stopEpoch)) return
         } catch { log.warn('Could not persist the Telegram side question') }
       }
-      if (!action && !ctx.message.media_group_id && turnId &&
+      if (!action && !queuedText(ctx.message) && inbox.size === 0 && !ctx.message.media_group_id && turnId &&
           (text || hasMedia(ctx.message) || hasRichBody(ctx.message) || unhandledContentKeys(ctx.message).length)) {
         try {
           const outcome = inbox.beginFollowUp(ctx.message)
@@ -1670,7 +1698,8 @@ async function main(): Promise<void> {
           goalActive || externalQuestion || codex.isRunning) return
       try { restartHandoff?.recover(inbox) } catch { log.warn('Could not restore a saved restart verification') }
       let messages: Message[] | undefined
-      try { messages = inbox.take() } catch {
+      try { messages = inbox.take(queuedText)
+        queueNoticeSent = false } catch {
         log.warn('Could not claim the next Telegram message')
         return
       }
@@ -1752,6 +1781,7 @@ async function main(): Promise<void> {
           const saveTurn = (turnId: string) => {
             latestTurnId = turnId
             try { inbox.assignTurn(first.message_id, turnId) } catch { log.warn('Could not persist the Codex turn ID') }
+            queueMicrotask(() => steerQueuedText())
           }
           const recoverAnswer = async (result: Awaited<ReturnType<CodexSession['run']>>) => {
             const turnId = latestTurnId
