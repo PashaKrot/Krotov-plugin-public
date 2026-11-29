@@ -65,6 +65,13 @@ export class CodexInbox {
     return 'accepted'
   }
 
+  claimQueuedText(eligible: (message: Message) => boolean): Message[] | undefined {
+    const [group, ...ready] = this.state.ready
+    if (this.state.followUp || group?.length !== 1 || !eligible(group[0]!)) return
+    this.save({ ...this.state, ready, followUp: group, followUpIndex: 0 })
+    return group
+  }
+
   finishFollowUp(id: number, enqueue = false): void {
     const { followUp, followUpIndex, ...pending } = this.state
     if (followUp?.[0]?.message_id === id) {
@@ -115,10 +122,20 @@ export class CodexInbox {
     return ordered
   }
 
-  take(): Message[] | undefined {
-    if (this.state.active || this.state.followUp) return undefined
-    const [group, ...ready] = this.state.ready
-    if (group) this.save({ ...this.state, ready, active: { messages: group, outcome: { stage: 'claimed' } } })
+  take(batchText?: (message: Message) => boolean): Message[] | undefined {
+    if (this.state.active || this.state.followUp) return
+    const [first] = this.state.ready
+    if (!first) return
+    const group = [...first]
+    let count = 1
+    if (batchText && first.length === 1 && batchText(first[0]!)) {
+      for (const candidate of this.state.ready.slice(1, 10)) {
+        if (candidate.length !== 1 || !batchText(candidate[0]!)) break
+        group.push(candidate[0]!)
+        count++
+      }
+    }
+    this.save({ ...this.state, ready: this.state.ready.slice(count), active: { messages: group, outcome: { stage: 'claimed' } } })
     return group
   }
 
