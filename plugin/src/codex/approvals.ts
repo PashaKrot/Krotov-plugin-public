@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import { appendFileSync } from 'node:fs'
 import type { TelegramApi } from '../channel/tools.js'
 import { escapeHtml } from '../format/html.js'
+import type { Logger } from '../log.js'
 import { redactSecrets } from '../safety/redact.js'
 import { permissionDecisionKeyboard, renderPermissionCard } from '../telegram/permission-gate-ui.js'
 import type { ApprovalDecision, ApprovalRequest } from './session.js'
@@ -9,6 +11,12 @@ import type { CardCleanup } from './card-cleanup.js'
 export const APPROVAL_CALLBACK = /^krot:approve:([a-f0-9-]{36}):([ad])$/
 const MAX_PENDING_APPROVALS = 4
 const emptyKeyboard = { inline_keyboard: [] }
+const recordedDecision = { accept: 'allow', decline: 'deny', cancel: 'cancel' } as const
+
+type ApprovalFailure = 'timeout' | 'delivery_failed'
+type ApprovalAuditEvent =
+  | { event: 'request_created'; request_id: string; tool_kind: ApprovalRequest['kind']; timeout_ms: number }
+  | { event: 'request_resolved'; request_id: string; status: (typeof recordedDecision)[ApprovalDecision] | ApprovalFailure }
 
 type Pending = {
   messageId?: number
@@ -30,6 +38,7 @@ export class ApprovalCards {
     private readonly secrets: ReadonlyArray<string>,
     private readonly timeoutMs: number = 120_000,
     private readonly cleanup?: CardCleanup,
+    private readonly journal?: { path: string; log: Pick<Logger, 'warn'> },
   ) {}
 
   request(request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalDecision> {
@@ -54,6 +63,7 @@ export class ApprovalCards {
     if (preview.length > 4000) return Promise.resolve('decline')
 
     const id = randomUUID()
+    this.record({ event: 'request_created', request_id: id, tool_kind: request.kind, timeout_ms: this.timeoutMs })
     return new Promise(resolve => {
       const cancel = () => this.complete(id, 'cancel', 'Запрос закрыт.')
       const request: Pending = {
@@ -62,7 +72,7 @@ export class ApprovalCards {
           signal?.removeEventListener('abort', cancel)
           resolve(decision)
         },
-        timer: setTimeout(() => this.complete(id, 'decline', 'Время подтверждения истекло.'), this.timeoutMs),
+        timer: setTimeout(() => this.complete(id, 'decline', 'Время подтверждения истекло.', 'timeout'), this.timeoutMs),
       }
       this.pending.set(id, request)
       signal?.addEventListener('abort', cancel, { once: true })
@@ -73,7 +83,7 @@ export class ApprovalCards {
           if (this.pending.get(id) === request) request.messageId = message_id
           else this.edit(message_id, summary, 'Запрос уже закрыт.')
         })
-        .catch(() => this.complete(id, 'decline', 'Карточку доставить не удалось.'))
+        .catch(() => this.complete(id, 'decline', 'Карточку доставить не удалось.', 'delivery_failed'))
     })
   }
 
@@ -91,13 +101,23 @@ export class ApprovalCards {
     for (const id of this.pending.keys()) this.complete(id, 'cancel', 'Запрос закрыт.')
   }
 
-  private complete(id: string, decision: ApprovalDecision, status: string): void {
+  private complete(id: string, decision: ApprovalDecision, status: string, failure?: ApprovalFailure): void {
     const request = this.pending.get(id)
     if (!request) return
     this.pending.delete(id)
     clearTimeout(request.timer)
+    this.record({ event: 'request_resolved', request_id: id, status: failure ?? recordedDecision[decision] })
     request.finish(decision)
     if (request.messageId !== undefined) this.edit(request.messageId, request.summary, status)
+  }
+
+  private record(event: ApprovalAuditEvent): void {
+    if (!this.journal) return
+    try {
+      appendFileSync(this.journal.path, JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n', { mode: 0o600 })
+    } catch {
+      this.journal.log.warn('Could not write the Telegram approval journal')
+    }
   }
 
   private edit(id: number, summary: string, status: string): void {

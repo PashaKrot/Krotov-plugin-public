@@ -198,7 +198,8 @@ async function main(): Promise<void> {
   status.setLivenessProbe(() => work.busy)
   const cards = new CardCleanup(paths.root, String(ownerId), log)
   const approvals = process.env.KROT_CODEX_APPROVALS === '1'
-    ? new ApprovalCards(ownerId, telegram, secrets, config.permission_gate.timeout_ms, cards)
+    ? new ApprovalCards(ownerId, telegram, secrets, config.permission_gate.timeout_ms, cards,
+      { path: paths.logs.permission_gate, log })
     : undefined
   const leases = new CodexLeases(paths, String(ownerId), log)
   const questionStore = new OpenQuestionStore(paths.openQuestions, log)

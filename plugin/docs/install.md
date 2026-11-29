@@ -19,6 +19,11 @@ The Telegram bridge runs as a dedicated non-root service user and serves one own
   `on-request` with its workspace sandbox. The owner sees the exact command or
   file diff. Set `permission_gate.timeout_ms` in the Telegram config to change
   the two-minute timeout.
+  The first request creates `logs/permission-gate.jsonl` in the private Telegram
+  state directory. It records when each card was requested and how it ended
+  (allowed, denied, timed out, cancelled, or delivery failed). This journal
+  does not store commands, diffs, reasons, or Telegram IDs. An abrupt process
+  exit can leave a request without a recorded outcome.
 - For an existing host-managed Codex App Server, follow the [local relay setup](root-backend.md).
   The relay uses a root-owned configuration file and the Telegram process runs as its own non-root user.
 - Set `KROT_CODEX_AGENT_ID` to match the destination identifier used by an external service.

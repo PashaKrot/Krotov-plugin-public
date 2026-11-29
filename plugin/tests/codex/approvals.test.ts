@@ -3,7 +3,7 @@ import type { SendMessageOpts } from '../../src/channel/tools.js'
 import { ApprovalCards } from '../../src/codex/approvals.js'
 import { CardCleanup } from '../../src/codex/card-cleanup.js'
 import { createLogger } from '../../src/log.js'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -27,16 +27,21 @@ test('a new bridge closes persisted buttons once without replaying the old reque
   } finally { rmSync(root, { force: true, recursive: true }) }
 })
 
-function fixture() {
+function fixture(options: {
+  timeoutMs?: number
+  journal?: { path: string; log: ReturnType<typeof createLogger> }
+  failDelivery?: () => boolean
+} = {}) {
   const messages: { text: string; options: SendMessageOpts }[] = []
   const edits: { id: number; text: string; keyboard: unknown }[] = []
   const cards = new ApprovalCards(123, {
-    sendMessage: async (_chat, text, options) => {
-      messages.push({ text, options })
+    sendMessage: async (_chat, text, sendOptions) => {
+      if (options.failDelivery?.()) throw new Error('simulated delivery failure')
+      messages.push({ text, options: sendOptions })
       return { message_id: 7 }
     },
     editMessageText: async (_chat, id, text, options) => { edits.push({ id, text, keyboard: options?.reply_markup }) },
-  }, ['fake-secret'])
+  }, ['fake-secret'], options.timeoutMs, undefined, options.journal)
   return { cards, messages, edits }
 }
 
@@ -113,4 +118,48 @@ test('stale buttons cannot allow a request cancelled by stop', async () => {
   cards.cancelAll()
   expect(await result).toBe('cancel')
   expect(cards.resolve(key, 123, 123, 7)).toBe(false)
+})
+
+test('approval journal pairs each created card with a sanitized terminal outcome', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'krot-permission-journal-'))
+  try {
+    const path = join(root, 'logs', 'permission-gate.jsonl')
+    mkdirSync(join(root, 'logs'))
+    let failDelivery = false
+    const { cards, messages } = fixture({
+      timeoutMs: 30,
+      journal: { path, log: createLogger('test') },
+      failDelivery: () => failDelivery,
+    })
+    const request = { kind: 'command', target: 'private-fixture-command', cwd: 'private-fixture-directory',
+      reason: 'private-fixture-reason' } as const
+    for (const [button, outcome] of [[0, 'accept'], [1, 'decline']] as const) {
+      const result = cards.request(request)
+      await Promise.resolve()
+      const key = messages.at(-1)!.options.reply_markup!.inline_keyboard[0]![button]!.callback_data!
+      expect(cards.resolve(key, 123, 123, 7)).toBe(true)
+      expect(await result).toBe(outcome)
+    }
+    expect(await cards.request(request)).toBe('decline')
+    const controller = new AbortController()
+    const cancelled = cards.request(request, controller.signal)
+    controller.abort()
+    expect(await cancelled).toBe('cancel')
+    failDelivery = true
+    expect(await cards.request(request)).toBe('decline')
+
+    const raw = readFileSync(path, 'utf8')
+    expect(raw).not.toContain('private-fixture-')
+    expect(statSync(path).mode & 0o777).toBe(0o600)
+    const events = raw.trim().split('\n').map(line => JSON.parse(line))
+    expect(events).toHaveLength(10)
+    const outcomes = ['allow', 'deny', 'timeout', 'cancel', 'delivery_failed']
+    for (const [index, status] of outcomes.entries()) {
+      const started = events[index * 2]
+      const ended = events[index * 2 + 1]
+      expect(started).toEqual({ ts: expect.any(String), event: 'request_created', request_id: expect.any(String),
+        tool_kind: 'command', timeout_ms: 30 })
+      expect(ended).toEqual({ ts: expect.any(String), event: 'request_resolved', request_id: started.request_id, status })
+    }
+  } finally { rmSync(root, { force: true, recursive: true }) }
 })

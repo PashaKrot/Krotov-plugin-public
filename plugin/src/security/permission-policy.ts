@@ -2115,11 +2115,12 @@ function bashMatch(pattern: string, commandLower: string): boolean {
  * ending in `.env` catches `../../app/.env` regardless of how Claude
  * phrased the path.
  */
-function pathCandidates(raw: string): string[] {
+function pathCandidates(raw: string, cwd = '/__root__'): string[] {
   const out = [raw]
   try {
-    // resolve() against a fixed root normalizes ../ without touching disk.
-    const normalized = resolve('/__root__', raw)
+    // A hook may supply the actual working directory. The fixed root preserves
+    // normalization without consulting the process cwd for callers without one.
+    const normalized = resolve(cwd, raw)
     if (normalized !== raw) out.push(normalized)
   } catch {
     /* keep raw only */
@@ -2237,6 +2238,8 @@ export interface ClassifyInput {
   readonly policy: PermissionPolicy
   /** Scope id (e.g. "main" or a chat id). Looked up in policy.scopes. */
   readonly scope?: string
+  /** Absolute working directory of the tool for resolving relative file paths. */
+  readonly pathCwd?: string | undefined
   /** Operator-named paths whose size `test -s` may check. Absent = none. */
   readonly secretPathAllowlist?: SecretPathAllowlist | undefined
 }
@@ -2270,7 +2273,7 @@ export function classifyToolCall(input: ClassifyInput): PermissionVerdict {
       : {}
 
   const rawPath = extractPath(ti)
-  const pathCands = rawPath !== undefined ? pathCandidates(rawPath) : undefined
+  const pathCands = rawPath !== undefined ? pathCandidates(rawPath, input.pathCwd) : undefined
 
   // A write tool with no usable file_path is malformed — we cannot policy-check
   // the target, so under bypassPermissions it must fail closed to deny rather

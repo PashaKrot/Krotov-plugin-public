@@ -895,8 +895,8 @@ export type StatePaths = {
      */
     ask_user_question: string
     /**
-     * Permission-gate relay audit JSONL (2026-06-09). Event types:
-     * `request_created`, `request_resolved`. Written by the webhook route.
+     * Telegram tool approval audit JSONL. Event types:
+     * `request_created`, `request_resolved`.
      */
     permission_gate: string
     /**
