@@ -1771,6 +1771,7 @@ async function main(): Promise<void> {
           const leaseCompletion = ownerText && first.message_id > 0 ? leases.completion() : undefined
           const question = questionFallback()
           const began = Date.now()
+          const toolReplyCount = agentChat.replyDeliveryCount
           inbox.start(first.message_id, {
             ...(continuation ? { continuation: continuation.context } : {}),
             ...(leaseCompletion ? { lease: leaseCompletion.ticket } : {}),
@@ -1841,6 +1842,11 @@ async function main(): Promise<void> {
           }
           await agentChat.flush()
           if (stopping) return
+          if (epoch === stopEpoch && agentChat.completedWithReply(result.status, result.text, toolReplyCount)) {
+            inbox.finish(first.message_id)
+            log.info('Codex reply delivered through Telegram tool')
+            return
+          }
           if (result.status !== 'completed' || !result.text.trim()) {
             progressResult = result.status === 'interrupted' ? 'Задача остановлена' : 'Ответ не получен'
             await send(result.status === 'interrupted' ? 'Задача остановлена.' : 'Codex не вернул готовый ответ.')
