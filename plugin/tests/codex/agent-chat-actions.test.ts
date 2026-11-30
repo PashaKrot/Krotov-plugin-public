@@ -190,3 +190,24 @@ test('native download returns only the file from a known Telegram message', asyn
     action: 'download', ok: true, message_ids: [12], attachment: { path: '/inbox/report.pdf', size: 23 },
   })
 })
+
+test('accepts an empty completed turn only after a tool reply in that turn', async () => {
+  const actions = new AgentChatActions({
+    async sendMessage() { return { message_id: 24 } },
+    async editMessageText() {}, async pinChatMessage() {}, async unpinChatMessage() {}, async setMessageReaction() {},
+  }, '123', { async sendFile(path) { return path === 'delivered' ? 25 : undefined } })
+  const before = actions.replyDeliveryCount
+  actions.remember(19, true, true)
+  await actions.call('edit', { action: 'edit', target: 19, text: 'Board' }, () => true)
+  await actions.call('missing', { action: 'reply', files: ['missing'] }, () => true)
+  expect(actions.completedWithReply('completed', '', before)).toBe(false)
+  await actions.call('text', { action: 'reply', text: 'Done' }, () => true)
+  expect(actions.completedWithReply('completed', ' ', before)).toBe(true)
+  expect(actions.completedWithReply('completed', 'Final', before)).toBe(false)
+  expect(actions.completedWithReply('failed', '', before)).toBe(false)
+  expect(actions.completedWithReply('interrupted', '', before)).toBe(false)
+  const next = actions.replyDeliveryCount
+  expect(actions.completedWithReply('completed', '', next)).toBe(false)
+  await actions.call('file', { action: 'reply', files: ['delivered'] }, () => true)
+  expect(actions.completedWithReply('completed', '', next)).toBe(true)
+})
