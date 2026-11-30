@@ -141,6 +141,14 @@ function toolResult(ok: boolean, details: ActionDetails, action?: AgentAction): 
 }
 
 export class AgentChatActions {
+  private replyDeliveries = 0
+
+  get replyDeliveryCount(): number { return this.replyDeliveries }
+
+  completedWithReply(status: string, text: string, previousCount: number): boolean {
+    return status === 'completed' && !text.trim() && this.replyDeliveries > previousCount
+  }
+
   private readonly targets = new Map<number, Target>()
   private readonly seen = new Set<string>()
   private readonly nativeCalls = new Map<string, Promise<ToolResult>>()
@@ -264,13 +272,17 @@ export class AgentChatActions {
           const rendered = this.options.sendReply ? await this.options.sendReply(text, id) : undefined
           const sentId = rendered?.messageId ??
             (await this.api.sendMessage(this.ownerChat, text, id === undefined ? {} : { reply_to_message_id: id })).message_id
+          this.replyDeliveries++
           details.message_ids.push(sentId)
           this.remember(sentId, true, true, rendered?.rich)
         }
         if (sendFile) for (const path of paths) {
           if (!current()) return false
           const sentId = await sendFile(path, id)
-          if (typeof sentId === 'number') details.message_ids.push(sentId)
+          if (typeof sentId === 'number') {
+            this.replyDeliveries++
+            details.message_ids.push(sentId)
+          }
         }
       } else if (action === 'revoke_mandate' || action === 'resolve_question') {
         return typeof args.id === 'string' && await this.options.autonomy?.(action, args.id,
