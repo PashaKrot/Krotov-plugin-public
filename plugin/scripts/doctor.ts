@@ -170,4 +170,8 @@ export async function printDoctorChecks(env = process.env): Promise<number> {
   return errors ? 1 : 0
 }
 
+export function checkDoctorConfig(env = process.env): number {
+  try { loadConfig(env); return 0 } catch { return 1 }
+}
+
 if (import.meta.main) process.exitCode = await printDoctorChecks()

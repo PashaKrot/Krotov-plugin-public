@@ -37,6 +37,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
+import { protectOutboundParts } from '../format/protect-outbound.js'
+import { MaskFixedPointError } from './pre-send-error.js'
 import { parse429 } from './rate-limited-telegram-api.js'
 import type { SendMessageOpts } from '../channel/tools.js'
 import type { Logger } from '../log.js'
@@ -53,6 +55,7 @@ export interface OutboxItem {
   /** Send attempts so far (429 reschedules and non-flood failures both bump). */
   attempts: number
   question?: OpenQuestionDetection
+  replyGroup?: string
 }
 
 // The re-send primitive — the SAME rate-limited `sendMessage` the reply tool
@@ -69,6 +72,7 @@ export interface OutboxOptions {
   stateDir: string
   sendFn: OutboxSendFn
   onDelivered?: (item: Readonly<OutboxItem>, messageId: number) => void
+  redactWith?: readonly string[]
   log: Logger
   /** Test seam: replace Date.now() for enqueue's notBefore computation. */
   now?: () => number
@@ -88,6 +92,7 @@ export class Outbox {
   private readonly stateDir: string
   private readonly sendFn: OutboxSendFn
   private readonly onDelivered: OutboxOptions['onDelivered']
+  private readonly redactWith: OutboxOptions['redactWith']
   private readonly log: Logger
   private readonly now: () => number
   private readonly maxItems: number
@@ -99,6 +104,7 @@ export class Outbox {
     this.stateDir = opts.stateDir
     this.sendFn = opts.sendFn
     this.onDelivered = opts.onDelivered
+    this.redactWith = opts.redactWith
     this.log = opts.log
     this.now = opts.now ?? ((): number => Date.now())
     this.maxItems = opts.maxItems ?? DEFAULT_MAX_ITEMS
@@ -110,7 +116,8 @@ export class Outbox {
   // Append an undelivered reply. `retryAfterSec` is the ban's cooldown (from
   // the 429) — the item won't be re-sent before now()+retryAfterSec. Persists
   // synchronously so a crash right after enqueue can't lose the reply.
-  enqueue(chatId: string, text: string, opts: SendMessageOpts, retryAfterSec: number, question?: OpenQuestionDetection): void {
+  enqueue(chatId: string, text: string, opts: SendMessageOpts, retryAfterSec: number,
+    question?: OpenQuestionDetection, replyGroup?: string): void {
     const wait = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec : 0
     this.items.push({
       id: randomUUID(),
@@ -120,6 +127,7 @@ export class Outbox {
       notBefore: this.now() + wait * 1000,
       attempts: 0,
       ...(question ? { question } : {}),
+      ...(replyGroup ? { replyGroup } : {}),
     })
     // Bounded: never grow without limit. Drop the OLDEST (front) so the most
     // recent replies survive — and NEVER silently (warn on every drop).
@@ -153,9 +161,51 @@ export class Outbox {
       let changed = false
 
       for (const arr of byChat.values()) {
-        for (const item of arr) {
+        let protectedThrough = 0
+        for (const [index, item] of arr.entries()) {
           // FIFO: a not-due head holds the whole chat this round.
           if (item.notBefore > now) break
+          if (this.redactWith && index >= protectedThrough) {
+            protectedThrough = index + 1
+            // Older outboxes lack reply IDs. Treat adjacent legacy parts of a
+            // chat as a single reply so a restored split value cannot escape.
+            while (protectedThrough < arr.length &&
+                   arr[protectedThrough]?.replyGroup === item.replyGroup) protectedThrough += 1
+            const group = arr.slice(index, protectedThrough)
+            try {
+              const safe = protectOutboundParts(group.map(entry => ({
+                text: entry.text, parseMode: entry.opts.parse_mode,
+              })), this.redactWith, item.replyGroup !== undefined)
+              for (const [offset, entry] of group.entries()) {
+                const part = safe[offset]!
+                if (entry.text === part.text && entry.opts.parse_mode === part.parseMode) continue
+                entry.text = part.text
+                entry.opts = { ...entry.opts }
+                if (part.parseMode) entry.opts.parse_mode = part.parseMode
+                else delete entry.opts.parse_mode
+                changed = true
+              }
+              const first = group.find(entry => entry.text)
+              if (!item.text && first) {
+                if (item.question && !first.question) first.question = item.question
+                if (item.opts.reply_to_message_id !== undefined && first.opts.reply_to_message_id === undefined) {
+                  first.opts = { ...first.opts, reply_to_message_id: item.opts.reply_to_message_id }
+                }
+                changed = true
+              }
+            } catch (error) {
+              if (!(error instanceof MaskFixedPointError)) throw error
+              for (const entry of group) toRemove.add(entry)
+              changed = true
+              this.log.warn('outbox dropped a reply that could not be redacted')
+            }
+          }
+          if (toRemove.has(item)) continue
+          if (!item.text) {
+            toRemove.add(item)
+            changed = true
+            continue
+          }
           try {
             const result = await this.sendFn(item.chatId, item.text, item.opts)
             toRemove.add(item)
@@ -261,6 +311,7 @@ export class Outbox {
             attempts: typeof e.attempts === 'number' ? e.attempts : 0,
             ...(e.question && typeof e.question.code === 'string' && typeof e.question.snippet === 'string'
               ? { question: e.question } : {}),
+            ...(typeof e.replyGroup === 'string' ? { replyGroup: e.replyGroup } : {}),
           })
         }
       }

@@ -3,7 +3,9 @@ import { open, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 
+import { RuntimeEnvSchema } from '../config.js'
 import { type ErrorEntry, type ErrorSummary, maskDiagnostic, repeatedWarnLimit } from './error-log.js'
+import { formatSelfTests, type SelfTestResult } from './self-test.js'
 
 export interface DoctorCheck { status: 'ok' | 'warning' | 'error'; message: string }
 export interface DoctorProblem { text: string }
@@ -85,6 +87,19 @@ export interface DoctorProcessOptions {
   env?: Environment
   secrets?: readonly string[]
   signal?: AbortSignal
+}
+
+/** Limits config parsing to a disposable process so a stalled file read cannot block Telegram. */
+export async function runDoctorConfigCheck(options: DoctorProcessOptions): Promise<void> {
+  const source = options.env ?? process.env
+  const env = childEnv(source)
+  for (const name of Object.keys(RuntimeEnvSchema.shape)) {
+    const value = source[name]
+    if (value !== undefined) env[name] = value
+  }
+  const result = await run([process.execPath, '--no-env-file', resolve(options.entry), '--doctor-config-check'],
+    options.cwd ?? process.cwd(), env, 8000, options.signal)
+  if (result?.code !== 0) throw new Error('Settings check did not succeed')
 }
 
 /** Runs the same bridge entry in diagnostic mode, without loading dotenv or starting polling. */
@@ -326,6 +341,7 @@ export function formatDoctorReport(report: DoctorReport, maxChars = chatReportCh
 
 interface DoctorCommandHooks {
   collect: () => Promise<DoctorReport>
+  selfTest?: () => Promise<SelfTestResult[]>
   send: (text: string) => Promise<unknown>
   secrets: readonly string[]
 }
@@ -336,8 +352,10 @@ export class DoctorCommand {
   constructor(private readonly hooks: DoctorCommandHooks) {}
 
   async handle(args: string): Promise<void> {
-    if (args.trim()) {
-      await this.hooks.send('Используйте /doctor без аргументов.')
+    const mode = args.trim().toLowerCase()
+    const selfTest = mode === 'tests' ? this.hooks.selfTest : undefined
+    if (mode && !selfTest) {
+      await this.hooks.send(this.hooks.selfTest ? 'Используйте /doctor или /doctor tests.' : 'Используйте /doctor без аргументов.')
       return
     }
     if (this.running) {
@@ -346,6 +364,12 @@ export class DoctorCommand {
     }
     this.running = true
     try {
+      if (selfTest) {
+        await this.hooks.send('Запускаю тесты моста.').catch(() => undefined)
+        const results = await selfTest().catch(() => undefined)
+        await this.hooks.send(results ? formatSelfTests(results, this.hooks.secrets) : 'Не удалось выполнить тесты моста.')
+        return
+      }
       await this.hooks.send('Запускаю самопроверку моста.').catch(() => undefined)
       let report: DoctorReport
       try { report = await this.hooks.collect() } catch {

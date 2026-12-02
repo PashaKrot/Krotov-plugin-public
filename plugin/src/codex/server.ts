@@ -3,19 +3,21 @@ import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { Bot } from 'grammy'
 import type { Message } from 'grammy/types'
-import { printDoctorChecks } from '../../scripts/doctor.js'
+import { checkDoctorConfig, printDoctorChecks } from '../../scripts/doctor.js'
 import { buildAutonomyHudLine, loadAutonomyState } from '../autonomy/store.js'
 import { carriesExpandableBlockquote, createTelegramApi, type TelegramApi } from '../channel/tools.js'
 import { getStatePaths, loadConfig, resolveAskGuardMode, resolveHudEnabled, resolveOutboxEnabled, RuntimeEnvSchema } from '../config.js'
 import { splitMessage } from '../format/chunk.js'
 import { isTelegramHtmlParseError, markdownToTelegramHtml } from '../format/html.js'
 import { splitLongBlock } from '../format/paragraphs.js'
+import { protectOutbound, richNeedsProtectedFallback } from '../format/protect-outbound.js'
 import { contentFitsRichLimits } from '../format/rich.js'
 import { createLogger } from '../log.js'
 import { MemoryWriter } from '../memory/writer.js'
 import { Outbox, type OutboxOptions } from '../safety/outbox.js'
 import { detectOpenQuestion } from '../safety/open-question.js'
 import { createOpenQuestionTick } from '../safety/open-question-sweep.js'
+import { MaskFixedPointError } from '../safety/pre-send-error.js'
 import { createRateLimitedTelegramApi, parse429 } from '../safety/rate-limited-telegram-api.js'
 import { classifySendError, createReliableTelegramApi } from '../safety/reliable-telegram-api.js'
 import { redactSecrets } from '../safety/redact.js'
@@ -44,7 +46,7 @@ import {
   type ContinuationContext,
 } from './continuation.js'
 import { ControlState } from './control-state.js'
-import { collectDoctorReport, DoctorCommand, runDoctorReport } from './doctor-command.js'
+import { collectDoctorReport, DoctorCommand, runDoctorConfigCheck, runDoctorReport } from './doctor-command.js'
 import { ErrorJournal, errorLogDays } from './error-log.js'
 import { claudeArchiveContext, claudeArchiveDates, claudeArchiveSessions, formatConversation,
   readClaudeArchive, sendConversation } from './conversation-export.js'
@@ -70,6 +72,7 @@ import { hasMedia, prepareInbound, type MediaInput } from './media.js'
 import { CodexMirror } from './mirror.js'
 import { ModelMenu, MODEL_MENU_CALLBACK } from './model-menu.js'
 import { CodexSession } from './session.js'
+import { probeCodexHandshake, probeCodexHooks, runSelfTests } from './self-test.js'
 import { hideQuestionMarker, questionFallback, QuestionCards, QUESTION_CALLBACK } from './questions.js'
 import { CodexWorkStatus } from './work-status.js'
 import { object } from './rpc.js'
@@ -142,7 +145,7 @@ async function main(): Promise<void> {
   })
   let onDeferredDelivery: OutboxOptions['onDelivered']
   const outbox = resolveOutboxEnabled(config)
-    ? new Outbox({ stateDir: paths.root, sendFn: (id, text, opts) => safeTelegram.sendMessage(id, text, opts),
+    ? new Outbox({ stateDir: paths.root, redactWith: secrets, sendFn: (id, text, opts) => safeTelegram.sendMessage(id, text, opts),
       onDelivered: (item, messageId) => onDeferredDelivery?.(item, messageId), log })
     : undefined
   let flushing: Promise<void> | undefined
@@ -534,6 +537,18 @@ async function main(): Promise<void> {
         doctor: () => runDoctorReport({ entry: process.argv[1]!, env: process.env, secrets, signal: learningAbort.signal }),
         errors: () => errorJournal.recent(),
       }),
+      selfTest: () => runSelfTests({
+        config: signal => runDoctorConfigCheck({ entry: process.argv[1]!, signal }),
+        getMe: signal => bot.api.getMe(signal),
+        expectedBotId: env.TELEGRAM_EXPECTED_BOT_ID!,
+        codexHandshake: signal => probeCodexHandshake(workspace, codexEnv, signal,
+          proxy ? ['/usr/bin/sudo', '-n', '--', proxy] : undefined),
+        ...(!proxy && process.env.KROT_CODEX_HOOKS === '1' ? {
+          hooks: (signal: AbortSignal) => probeCodexHooks(workspace, codexEnv, signal),
+        } : {}),
+        stateDir: paths.root,
+        signal: learningAbort.signal,
+      }),
     })
     let learningRetryAfter = 0
     function runLearning(force = false): void {
@@ -562,6 +577,16 @@ async function main(): Promise<void> {
     }
 
     async function sendFinalText(text: string, containsFiles: boolean, replyTo?: number, messageId?: number): Promise<void> {
+      try {
+        await sendProtectedFinalText(text, containsFiles, replyTo, messageId)
+      } catch (error) {
+        if (!(error instanceof MaskFixedPointError)) throw error
+        log.warn('Could not safely redact a Telegram reply')
+        await telegram.sendMessage(ownerChat, 'Не удалось безопасно отправить ответ.', {}).catch(() => undefined)
+      }
+    }
+
+    async function sendProtectedFinalText(text: string, containsFiles: boolean, replyTo?: number, messageId?: number): Promise<void> {
       const normalized = normalizeChatReply(text)
       text = splitLongBlock(normalized)
       if (!text) return
@@ -591,9 +616,18 @@ async function main(): Promise<void> {
           }
           if (result.state !== 'fallback') return
         } else inbox.setReplyPart(messageId, 'rich', 'fallback')
-        for (const [index, part] of plannedTextParts(inbox, messageId, normalized).entries()) {
+        let first = true
+        for (const [index, part] of plannedTextParts(inbox, messageId, normalized, secrets).entries()) {
           const key = 'text:' + index
-          const result = await deliverReplyPart(inbox.replyPart(messageId, key),
+          const previous = inbox.replyPart(messageId, key)
+          if (!part) {
+            if (previous === 'sending') inbox.setReplyPart(messageId, key, 'uncertain')
+            if (previous !== undefined) first = false
+            continue
+          }
+          const carriesQuote = first
+          first = false
+          const result = await deliverReplyPart(previous,
             state => inbox.setReplyPart(messageId, key, state),
             () => withoutDeletedQuote(async id => {
               const options = id === undefined ? {} : { reply_to_message_id: id }
@@ -602,10 +636,10 @@ async function main(): Promise<void> {
                 if (!isTelegramHtmlParseError(error)) throw error
                 return telegram.sendMessage(ownerChat, part, options)
               }
-            }, index === 0 ? replyTo : undefined))
+            }, carriesQuote ? replyTo : undefined))
           if (result.value) {
             agentChat.remember(result.value.message_id, true, true)
-            if (index === 0) await recordQuestion(result.value.message_id)
+            if (carriesQuote) await recordQuestion(result.value.message_id)
           }
         }
         return
@@ -627,10 +661,12 @@ async function main(): Promise<void> {
         await recordQuestion(rich.message_id)
         return
       }
-      for (const [index, part] of splitMessage(markdownToTelegramHtml(text)).entries()) {
+      const { text: html } = protectOutbound({ text: markdownToTelegramHtml(text), parseMode: 'HTML' }, secrets)
+      const replyGroup = randomUUID()
+      for (const [index, part] of splitMessage(html).entries()) {
         const options = { parse_mode: 'HTML' as const, ...(index === 0 ? quote : {}) }
         if (retryAfter !== undefined && outbox) {
-          outbox.enqueue(ownerChat, redactSecrets(part, secrets), options, retryAfter, index === 0 ? question : undefined)
+          outbox.enqueue(ownerChat, part, options, retryAfter, index === 0 ? question : undefined, replyGroup)
           continue
         }
         try {
@@ -641,7 +677,7 @@ async function main(): Promise<void> {
           const flood = parse429(error)
           if (flood && outbox) {
             retryAfter = flood.retryAfter
-            outbox.enqueue(ownerChat, redactSecrets(part, secrets), options, retryAfter, index === 0 ? question : undefined)
+            outbox.enqueue(ownerChat, part, options, retryAfter, index === 0 ? question : undefined, replyGroup)
           } else {
             if (!isTelegramHtmlParseError(error)) throw error
             const sent = await telegram.sendMessage(ownerChat, part, index === 0 ? quote : {})
@@ -688,8 +724,13 @@ async function main(): Promise<void> {
         return done
       },
       editRich: async (id, text) => {
+        const markdown = redactSecrets(text, secrets)
+        if (richNeedsProtectedFallback(markdown, secrets)) {
+          await telegram.editMessageText(ownerChat, id, markdownToTelegramHtml(markdown), { parse_mode: 'HTML' })
+          return
+        }
         await bot.api.raw.editMessageText({
-          chat_id: ownerChat, message_id: id, rich_message: { markdown: redactSecrets(text, secrets) },
+          chat_id: ownerChat, message_id: id, rich_message: { markdown },
         })
       },
     })
@@ -2057,6 +2098,7 @@ async function main(): Promise<void> {
 }
 
 if (process.argv[2] === '--doctor-report') process.exitCode = await printDoctorChecks()
+else if (process.argv[2] === '--doctor-config-check') process.exitCode = checkDoctorConfig()
 else await main().catch(error => {
   // Avoid printing validation payloads or dependency errors containing secrets.
   const safe = error instanceof Error && /^(Run the Codex pilot|The pilot requires|Set absolute|The Codex workspace|Telegram state must|A bot already|This private pilot|A Codex proxy requires|Configured Telegram token)/.test(error.message)

@@ -91,6 +91,12 @@ The Telegram bridge runs as a dedicated non-root service user and serves one own
   bridge warnings and errors with credentials masked. It leaves tasks and settings untouched.
   The daily `errors-YYYY-MM-DD.jsonl` files live in the private state directory.
   They have a combined 50 MB cap and default to 14 days of retention.
+- `/doctor tests` reports each smoke check separately. It parses settings, verifies
+  the expected bot with Telegram `getMe`, opens a disposable Codex App Server
+  connection, and writes, reads, and removes a temporary state file. With
+  `KROT_CODEX_HOOKS=1` and a direct Codex connection, it checks the trust status
+  of enabled hooks through `hooks/list`. Other configurations report that check
+  as skipped.
 - `/stop` interrupts the current turn. `/new` and `/reset force` start a
   new conversation on the next message and leave previous history on disk.
   Incoming requests and album fragments wait on disk (up to 16 batches).

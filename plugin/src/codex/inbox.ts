@@ -190,7 +190,7 @@ export class CodexInbox {
     const active = this.state.active
     if (active?.messages[0]?.message_id !== id || active.outcome.stage !== 'ready') return undefined
     const plan = active.outcome.textPlan
-    return Array.isArray(plan) && plan.length && plan.every(part => typeof part === 'string' && part.length > 0)
+    return Array.isArray(plan) && plan.length && plan.every(part => typeof part === 'string')
       ? plan : undefined
   }
 

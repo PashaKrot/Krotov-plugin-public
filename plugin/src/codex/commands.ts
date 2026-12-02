@@ -3,7 +3,7 @@ import type { AppConfig } from '../config.js'
 const specs = [
   { command: 'help', description: 'справка по командам' },
   { command: 'status', description: 'снимок плагина и сессии' },
-  { command: 'doctor', description: 'проверка установки и журнал ошибок' },
+  { command: 'doctor', description: 'проверка установки и журнал ошибок. /doctor tests — тесты моста' },
   { command: 'stop', description: 'прервать текущую задачу' },
   { command: 'reset', description: 'сбросить сессию (нужен force)' },
   { command: 'new', description: 'начать новую сессию' },

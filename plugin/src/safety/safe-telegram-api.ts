@@ -1,8 +1,7 @@
 // Safety wrapper around TelegramApi.
 //
 // Every outbound TEXT method (sendMessage, editMessageText) runs through:
-//   1. redactSecrets(text, extraSecrets) — strips tokens, IPs, secret paths,
-//      and any caller-supplied substrings before the body leaves the process.
+//   1. protectOutbound — masks the text Telegram displays and its link targets.
 //   2. validateTelegramHtml(text) — only when parse_mode === 'HTML'. If the
 //      body is invalid Telegram HTML, we downgrade by removing parse_mode
 //      and shipping the body as plain text. Telegram will accept it.
@@ -35,6 +34,7 @@ import type {
 import { redactSecrets } from './redact.js'
 import { validateTelegramHtml } from './html-validator.js'
 import { richErrorClass } from '../format/rich.js'
+import { protectOutbound, richNeedsProtectedFallback } from '../format/protect-outbound.js'
 import type { RichLatch } from './rich-latch.js'
 
 /**
@@ -123,12 +123,9 @@ export function createSafeTelegramApi(
     text: string,
     parseMode: 'MarkdownV2' | 'HTML' | undefined,
   ): { text: string; parseMode: 'MarkdownV2' | 'HTML' | undefined } => {
-    // Redact first — secrets must be stripped regardless of parse mode.
-    const redacted = redactSecrets(text, extraSecrets)
-    if (parseMode !== 'HTML') {
-      return { text: redacted, parseMode }
-    }
-    const validated = validateTelegramHtml(redacted)
+    const safe = protectOutbound({ text, parseMode }, extraSecrets)
+    if (safe.parseMode !== 'HTML') return { text: safe.text, parseMode: safe.parseMode }
+    const validated = validateTelegramHtml(safe.text)
     if (validated.downgraded) {
       // Telegram-bound payload is unknown to the operator, so log only the
       // classification (reason). The original text is intentionally NOT in
@@ -137,7 +134,7 @@ export function createSafeTelegramApi(
       log.warn('telegram html downgrade', { reason: validated.reason ?? 'unknown' })
       return { text: validated.text, parseMode: undefined }
     }
-    return { text: validated.text, parseMode }
+    return { text: validated.text, parseMode: safe.parseMode }
   }
 
   return {
@@ -176,6 +173,7 @@ export function createSafeTelegramApi(
       // parser is the safety net — a bad body comes back as a 400 we
       // classify and fall back from.
       const redacted = redactSecrets(rawMarkdown, extraSecrets)
+      if (richNeedsProtectedFallback(redacted, extraSecrets)) return { fallback: true }
 
       try {
         return await raw.sendRichMessage(chatId, redacted, opts)
