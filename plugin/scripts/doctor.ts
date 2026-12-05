@@ -1,6 +1,6 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, relative, sep } from 'node:path'
-import { loadConfig, RuntimeEnvSchema } from '../src/config.js'
+import { loadConfig, resolveCodexApprovalSettings, RuntimeEnvSchema } from '../src/config.js'
 import { CodexRpc, object } from '../src/codex/rpc.js'
 
 type Check = { status: 'ok' | 'warning' | 'error'; message: string }
@@ -43,9 +43,8 @@ export async function probeProxy(workspace: string, env: NodeJS.ProcessEnv, comm
 
 async function checkCodex(env: NodeJS.ProcessEnv, workspace?: string): Promise<Check> {
   if (env.KROT_CODEX_PROXY) {
-    if (env.KROT_CODEX_APPROVALS !== '1' || !isAbsolute(env.KROT_CODEX_PROXY) ||
-        !Bun.which(env.KROT_CODEX_PROXY)) {
-      return { status: 'error', message: 'KROT_CODEX_PROXY требует абсолютный путь к исполняемому файлу и KROT_CODEX_APPROVALS=1.' }
+    if (!isAbsolute(env.KROT_CODEX_PROXY) || !Bun.which(env.KROT_CODEX_PROXY)) {
+      return { status: 'error', message: 'KROT_CODEX_PROXY должен указывать на исполняемый файл по абсолютному пути.' }
     }
     if (!workspace) return { status: 'error', message: 'Нужна доступная рабочая папка для проверки прокси.' }
     return probeProxy(workspace, env, ['/usr/bin/sudo', '-n', '--', env.KROT_CODEX_PROXY])
@@ -96,9 +95,14 @@ export async function runDoctor(
     const fields = [...new Set(parsed.error.issues.map(issue => issue.path.join('.')))]
     checks.push({ status: 'error', message: `Проверьте переменные в plugin/.env: ${fields.join(', ')}.` })
   }
-  if (parsed.success && parsed.data.KROT_CODEX_APPROVAL_MODE === 'risky') {
-    report(env.KROT_CODEX_APPROVALS === '1', 'Включён режим карточек для рискованных команд.',
-      'Для KROT_CODEX_APPROVAL_MODE=risky укажите KROT_CODEX_APPROVALS=1 в plugin/.env.')
+  if (parsed.success) {
+    try {
+      const { riskyApprovals, unattended } = resolveCodexApprovalSettings(parsed.data)
+      if (riskyApprovals) checks.push({ status: 'ok', message: 'Включён режим карточек для рискованных команд.' })
+      if (unattended) checks.push({ status: 'ok', message: 'Мост настроен на подключение к реле без карточек.' })
+    } catch (error) {
+      checks.push({ status: 'error', message: error instanceof Error ? error.message : 'Проверьте настройки карточек.' })
+    }
   }
   let config: ReturnType<typeof loadConfig> | undefined
   if (parsed.success) {
@@ -171,7 +175,11 @@ export async function printDoctorChecks(env = process.env): Promise<number> {
 }
 
 export function checkDoctorConfig(env = process.env): number {
-  try { loadConfig(env); return 0 } catch { return 1 }
+  try {
+    resolveCodexApprovalSettings(RuntimeEnvSchema.parse(env))
+    loadConfig(env)
+    return 0
+  } catch { return 1 }
 }
 
 if (import.meta.main) process.exitCode = await printDoctorChecks()

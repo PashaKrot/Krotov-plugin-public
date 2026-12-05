@@ -20,6 +20,7 @@ class RootBackend:
     workspace: str
     telegram_inbox: str
     restart_unit: str | None
+    approval_policy: str
 
 
 def configured_path(value):
@@ -32,7 +33,7 @@ def configured_path(value):
 
 def parse_config(data):
     paths = {'socket', 'workspace', 'telegram_inbox'}
-    if not isinstance(data, dict) or not paths <= data.keys() <= paths | {'restart_unit'}:
+    if not isinstance(data, dict) or not paths <= data.keys() <= paths | {'restart_unit', 'approval_policy'}:
         raise ValueError('Invalid backend configuration fields')
     socket = configured_path(data['socket'])
     workspace = configured_path(data['workspace'])
@@ -42,7 +43,10 @@ def parse_config(data):
     unit = data.get('restart_unit')
     if unit is not None and (not isinstance(unit, str) or not SERVICE_NAME.fullmatch(unit)):
         raise ValueError('Expected one named systemd service')
-    return RootBackend(socket, workspace, inbox, unit)
+    approval = data.get('approval_policy', 'on-request')
+    if approval not in ('on-request', 'never'):
+        raise ValueError('Expected on-request or never for approval_policy')
+    return RootBackend(socket, workspace, inbox, unit, approval)
 
 
 def unique_fields(pairs):

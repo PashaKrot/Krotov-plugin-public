@@ -56,6 +56,7 @@ test('a bundled child receives the doctor flag and only diagnostic environment v
   writeFileSync(entry, [
     'if (process.argv[2] !== "--doctor-report") throw new Error("Missing doctor flag")',
     'console.log("[OK] State: " + process.env.TELEGRAM_STATE_DIR)',
+    'console.log("[OK] Relay: " + process.env.KROT_CODEX_PROXY_APPROVAL_POLICY)',
     'console.log("[ОШИБКА] Bot: " + process.env.TELEGRAM_BOT_TOKEN)',
     'console.log("[ОШИБКА] Hook: " + process.env.KROT_CODEX_POLICY_TOKEN)',
     'console.log("[ОШИБКА] Dotenv: " + process.env.BUNDLE_SECRET)',
@@ -63,9 +64,11 @@ test('a bundled child receives the doctor flag and only diagnostic environment v
   ].join('\n'))
   expect(await runDoctorReport({ entry, cwd, env: {
     TELEGRAM_STATE_DIR: '/srv/bot-state', TELEGRAM_BOT_TOKEN: '111111:token-canary-value',
+    KROT_CODEX_PROXY_APPROVAL_POLICY: 'never',
     KROT_CODEX_POLICY_TOKEN: 'hidden-hook-value',
   } })).toEqual([
     { status: 'ok', message: 'State: /srv/bot-state' },
+    { status: 'ok', message: 'Relay: never' },
     { status: 'error', message: 'Bot: [REDACTED]' },
     { status: 'error', message: 'Hook: undefined' },
     { status: 'error', message: 'Dotenv: undefined' },

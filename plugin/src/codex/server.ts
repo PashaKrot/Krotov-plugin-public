@@ -6,7 +6,7 @@ import type { Message } from 'grammy/types'
 import { checkDoctorConfig, printDoctorChecks } from '../../scripts/doctor.js'
 import { buildAutonomyHudLine, loadAutonomyState } from '../autonomy/store.js'
 import { carriesExpandableBlockquote, createTelegramApi, type TelegramApi } from '../channel/tools.js'
-import { getStatePaths, loadConfig, resolveAskGuardMode, resolveHudEnabled, resolveOutboxEnabled, RuntimeEnvSchema } from '../config.js'
+import { getStatePaths, loadConfig, resolveAskGuardMode, resolveCodexApprovalSettings, resolveHudEnabled, resolveOutboxEnabled, RuntimeEnvSchema } from '../config.js'
 import { splitMessage } from '../format/chunk.js'
 import { isTelegramHtmlParseError, markdownToTelegramHtml } from '../format/html.js'
 import { splitLongBlock } from '../format/paragraphs.js'
@@ -99,10 +99,7 @@ async function main(): Promise<void> {
   if (process.getuid?.() === 0) throw new Error('Run the Codex pilot as a dedicated non-root user')
   const env = RuntimeEnvSchema.parse(process.env)
   const config = loadConfig(process.env)
-  const riskyApprovals = env.KROT_CODEX_APPROVAL_MODE === 'risky'
-  if (riskyApprovals && process.env.KROT_CODEX_APPROVALS !== '1') {
-    throw new Error('KROT_CODEX_APPROVAL_MODE=risky requires KROT_CODEX_APPROVALS=1')
-  }
+  const { proxy, approvalsEnabled, riskyApprovals } = resolveCodexApprovalSettings(env)
   const agentName = codexAgentName(process.env.KROT_CODEX_AGENT_NAME, config.memory.agent_label)
   const agentTitle = agentName === 'Codex' ? agentName : agentName + ' · Codex'
   const ownerId = config.allowed_user_ids[0]
@@ -200,7 +197,7 @@ async function main(): Promise<void> {
   }
   status.setLivenessProbe(() => work.busy)
   const cards = new CardCleanup(paths.root, String(ownerId), log)
-  const approvals = process.env.KROT_CODEX_APPROVALS === '1'
+  const approvals = approvalsEnabled
     ? new ApprovalCards(ownerId, telegram, secrets, config.permission_gate.timeout_ms, cards,
       { path: paths.logs.permission_gate, log })
     : undefined
@@ -227,11 +224,6 @@ async function main(): Promise<void> {
   const questionTimer = questionConfig.enabled && questionConfig.after_ms > 0
     ? setInterval(() => { void questionTick(Date.now()) }, 60_000) : undefined
   questionTimer?.unref()
-  const proxy = process.env.KROT_CODEX_PROXY
-  if (proxy && (!approvals || !isAbsolute(proxy))) {
-    tokenLock.release(paths)
-    throw new Error('A Codex proxy requires an absolute path and Telegram approval handling')
-  }
   let stopping = false
   let session: CodexSession | undefined
   let task: Promise<void> | undefined
@@ -2101,7 +2093,7 @@ if (process.argv[2] === '--doctor-report') process.exitCode = await printDoctorC
 else if (process.argv[2] === '--doctor-config-check') process.exitCode = checkDoctorConfig()
 else await main().catch(error => {
   // Avoid printing validation payloads or dependency errors containing secrets.
-  const safe = error instanceof Error && /^(Run the Codex pilot|The pilot requires|Set absolute|The Codex workspace|Telegram state must|A bot already|This private pilot|A Codex proxy requires|Configured Telegram token)/.test(error.message)
+  const safe = error instanceof Error && /^(Run the Codex pilot|The pilot requires|Set absolute|The Codex workspace|Telegram state must|A bot already|This private pilot|Для реле Codex|Для KROT_CODEX_APPROVAL_MODE|Configured Telegram token)/.test(error.message)
   console.error(safe ? error.message : 'Krot Codex pilot could not start')
   process.exitCode = 1
 })

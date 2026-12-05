@@ -2,7 +2,7 @@
 
 import { existsSync, readFileSync } from 'fs'
 import { homedir } from 'os'
-import { join } from 'path'
+import { isAbsolute, join } from 'path'
 import { z } from 'zod'
 
 // ─────────────────────────────────────────────────────────────────────
@@ -518,7 +518,10 @@ export const RuntimeEnvSchema = z.object({
   TELEGRAM_OPEN_QUESTION_REMINDER_MS: z.coerce.number().int().nonnegative().optional(),
   TELEGRAM_ALBUM_FLUSH_MS: z.coerce.number().int().positive().optional(),
   GROQ_API_KEY: z.string().optional(),
+  KROT_CODEX_APPROVALS: z.string().optional(),
   KROT_CODEX_APPROVAL_MODE: z.enum(['standard', 'risky']).optional(),
+  KROT_CODEX_PROXY: z.string().optional(),
+  KROT_CODEX_PROXY_APPROVAL_POLICY: z.enum(['on-request', 'never']).optional(),
   TELEGRAM_WEBHOOK_HOST: z.string().optional(),
   TELEGRAM_WEBHOOK_PORT: z.coerce.number().int().min(0).optional(),
   TELEGRAM_WEBHOOK_TOKEN: z.string().optional(),
@@ -604,6 +607,23 @@ export const RuntimeEnvSchema = z.object({
   TELEGRAM_OWNER_CHAT_IDS: z.string().optional(), // CSV; falls back to allowed_user_ids
 })
 export type RuntimeEnv = z.infer<typeof RuntimeEnvSchema>
+
+export function resolveCodexApprovalSettings(env: RuntimeEnv) {
+  const proxy = env.KROT_CODEX_PROXY || undefined
+  const unattended = env.KROT_CODEX_PROXY_APPROVAL_POLICY === 'never'
+  const approvalsEnabled = !unattended && env.KROT_CODEX_APPROVALS === '1'
+  const riskyApprovals = !unattended && env.KROT_CODEX_APPROVAL_MODE === 'risky'
+  if ((unattended && !proxy) || (proxy && !isAbsolute(proxy))) {
+    throw new Error('Для реле Codex укажите абсолютный путь KROT_CODEX_PROXY.')
+  }
+  if (riskyApprovals && !approvalsEnabled) {
+    throw new Error('Для KROT_CODEX_APPROVAL_MODE=risky укажите KROT_CODEX_APPROVALS=1.')
+  }
+  if (proxy && !unattended && !approvalsEnabled) {
+    throw new Error('Для реле Codex включите KROT_CODEX_APPROVALS=1 или выберите KROT_CODEX_PROXY_APPROVAL_POLICY=never.')
+  }
+  return { proxy, approvalsEnabled, riskyApprovals, unattended }
+}
 
 // ─────────────────────────────────────────────────────────────────────
 // Secret redaction. Thin wrapper over the unified `redactSecrets` (see

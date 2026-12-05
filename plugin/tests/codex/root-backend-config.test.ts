@@ -21,6 +21,8 @@ second = {'socket': '/run/other/rpc.sock', 'workspace': '/var/other/project',
 assert parse_config(first).restart_unit == 'sample.service'
 assert parse_config(second).socket == second['socket']
 assert parse_config(second).restart_unit is None
+assert parse_config(second).approval_policy == 'on-request'
+assert parse_config(dict(first, approval_policy='never')).approval_policy == 'never'
 assert parse_config(dict(first, restart_unit='example@other.service')).restart_unit == 'example@other.service'
 
 def rejects(action):
@@ -33,7 +35,8 @@ def rejects(action):
 for invalid in [dict(first, socket='relative.sock'), dict(first, workspace='/srv/../srv/sample'),
                 dict(first, telegram_inbox='/'), dict(first, restart_unit='--all.service'),
                 dict(first, restart_unit='*.service'), dict(first, restart_unit='x.service other.service'),
-                dict(first, token='irrelevant'), dict(first, telegram_inbox='/srv/sample/work/uploads')]:
+                dict(first, token='irrelevant'), dict(first, approval_policy='unknown'),
+                dict(first, telegram_inbox='/srv/sample/work/uploads')]:
     rejects(lambda: parse_config(invalid))
 
 with TemporaryDirectory() as root:

@@ -11,6 +11,7 @@ config = SimpleNamespace(
     workspace='/srv/test-backend/workspace',
     telegram_inbox='/srv/test-bot/inbox',
     restart_unit=None,
+    approval_policy='on-request',
 )
 `
 
@@ -90,6 +91,13 @@ resume = dict(params, threadId='thread')
 del resume['dynamicTools']
 assert not allowed_request({'method': 'thread/resume', 'params': resume}, opened, config)
 assert allowed_request({'method': 'thread/resume', 'params': dict(resume, excludeTurns=True)}, opened, config)
+assert not allowed_request({'method': 'thread/start', 'params': dict(params, approvalPolicy='never')}, opened, config)
+config.approval_policy = 'never'
+assert allowed_request({'method': 'thread/start', 'params': dict(params, approvalPolicy='never')}, opened, config)
+assert allowed_request({'method': 'thread/resume', 'params': dict(resume, excludeTurns=True, approvalPolicy='never')}, opened, config)
+assert not allowed_request({'method': 'thread/start', 'params': params}, opened, config)
+assert not allowed_request({'method': 'thread/start', 'params': dict(
+    params, approvalPolicy='never', sandbox='danger-full-access')}, opened, config)
 
 call = {
     'threadId': 'thread', 'turnId': 'turn', 'callId': 'call', 'namespace': None,

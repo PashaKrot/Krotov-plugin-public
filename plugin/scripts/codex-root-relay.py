@@ -326,7 +326,7 @@ def allowed_request(message, opened, config, approval_threads=(), observed_worke
     if method in THREAD_OPEN:
         return (
             params.get("cwd") == config.workspace
-            and params.get("approvalPolicy") == "on-request"
+            and params.get("approvalPolicy") == config.approval_policy
             and params.get("sandbox") == "workspace-write"
             and ("dynamicTools" not in params or params["dynamicTools"] == [CHAT_TOOL])
             and (method == "thread/start" or

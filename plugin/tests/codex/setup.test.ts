@@ -142,7 +142,8 @@ test('update validates upstream in isolation and leaves the checkout untouched o
   git('push', '-qu', 'origin', 'main')
   git('clone', '-q', remote, publisher)
   const old = git('rev-parse', 'HEAD')
-  writeFileSync(join(repo, 'plugin/.env'), 'saved fixture\n', { mode: 0o600 })
+  const saved = 'KROT_CODEX_PROXY=/usr/libexec/example-relay\nKROT_CODEX_PROXY_APPROVAL_POLICY=never\n'
+  writeFileSync(join(repo, 'plugin/.env'), saved, { mode: 0o600 })
   const publish = (...args: string[]) => {
     const result = command(publisher, env, 'git', ...args)
     if (result.code !== 0) throw Error(result.text)
@@ -165,6 +166,6 @@ test('update validates upstream in isolation and leaves the checkout untouched o
   const working = command(repo, env, 'bash', './update.sh')
   expect(working.code, working.text).toBe(0)
   expect(git('rev-parse', 'HEAD')).toBe(publish('rev-parse', 'HEAD'))
-  expect(readFileSync(join(repo, 'plugin/.env'), 'utf8')).toBe('saved fixture\n')
+  expect(readFileSync(join(repo, 'plugin/.env'), 'utf8')).toBe(saved)
   expect(readFileSync(env.SETUP_CALLS, 'utf8')).not.toContain('systemctl')
 })

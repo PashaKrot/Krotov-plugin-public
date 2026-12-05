@@ -2,10 +2,26 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { probeProxy, runDoctor } from '../scripts/doctor.js'
-import { getStatePaths, loadConfig, RuntimeEnvSchema } from '../src/config.js'
+import { checkDoctorConfig, probeProxy, runDoctor } from '../scripts/doctor.js'
+import { getStatePaths, loadConfig, resolveCodexApprovalSettings, RuntimeEnvSchema } from '../src/config.js'
 
 const token = '100001:fake-token-with-enough-characters'
+
+test('doctor requires an absolute relay path for the explicit no-card mode', () => {
+  const env = { TELEGRAM_BOT_TOKEN: token, KROT_CODEX_PROXY_APPROVAL_POLICY: 'never' }
+  expect(checkDoctorConfig(env)).toBe(1)
+  expect(checkDoctorConfig({ ...env, KROT_CODEX_PROXY: 'relative-relay' })).toBe(1)
+  expect(checkDoctorConfig({ ...env, KROT_CODEX_PROXY: '/usr/libexec/example-relay' })).toBe(0)
+  expect(checkDoctorConfig({ ...env, KROT_CODEX_PROXY_APPROVAL_POLICY: 'unknown' })).toBe(1)
+})
+
+test('the explicit no-card mode takes precedence over existing card settings', () => {
+  const env = RuntimeEnvSchema.parse({ TELEGRAM_BOT_TOKEN: token, KROT_CODEX_PROXY: '/usr/libexec/example-relay',
+    KROT_CODEX_APPROVALS: '1', KROT_CODEX_APPROVAL_MODE: 'risky' })
+  expect(resolveCodexApprovalSettings(env)).toMatchObject({ approvalsEnabled: true, riskyApprovals: true })
+  expect(resolveCodexApprovalSettings({ ...env, KROT_CODEX_PROXY_APPROVAL_POLICY: 'never' }))
+    .toMatchObject({ approvalsEnabled: false, riskyApprovals: false })
+})
 
 test('omitted routing configuration leaves Telegram identity and access unconfigured', () => {
   const root = mkdtempSync(join(tmpdir(), 'krotov-config-'))
