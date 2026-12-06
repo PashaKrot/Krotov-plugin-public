@@ -431,6 +431,12 @@ export const AppConfigSchema = z.object({
   guest_mode: z.object({
     enabled: z.boolean().default(false),
     allowed_user_ids: z.array(z.number().int().positive()).optional(),
+    codex: z.object({
+      executable: z.string().min(1),
+      sandbox_script: z.string().min(1),
+      home: z.string().min(1),
+      model: z.string().min(1).optional(),
+    }).optional(),
   }).optional(),
   // Rich Messages (M1, 2026-06-14) — Telegram Bot API 10.1. When enabled, a
   // DM reply whose format is html/rich ships as ONE raw-markdown message that

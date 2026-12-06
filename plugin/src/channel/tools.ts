@@ -406,7 +406,7 @@ export interface TelegramApi {
   sendChatAction(chatId: string, action: ChatAction): Promise<void>
   sendDocument(chatId: string, filePath: string, opts: SendDocumentOpts): Promise<SendFileResult>
   sendPhoto(chatId: string, filePath: string, opts: SendDocumentOpts): Promise<SendFileResult>
-  downloadFile(fileId: string, destDir: string): Promise<DownloadResult>
+  downloadFile(fileId: string, destDir: string, signal?: AbortSignal): Promise<DownloadResult>
   deleteMessage(chatId: string, messageId: number): Promise<void>
   // Guest Mode: answer a guest @-mention exactly once. Telegram's contract
   // takes an InlineQueryResult; we emit either a text article or — when
@@ -543,11 +543,11 @@ export function createTelegramApi(bot: Bot, token: string): TelegramApi {
     async deleteMessage(chatId, messageId) {
       await bot.api.deleteMessage(chatId, messageId)
     },
-    async downloadFile(fileId, destDir) {
-      const file = await bot.api.getFile(fileId)
+    async downloadFile(fileId, destDir, signal) {
+      const file = await bot.api.getFile(fileId, signal)
       if (!file.file_path) throw new Error('Telegram returned no file_path — file may have expired')
       const url = `https://api.telegram.org/file/bot${token}/${file.file_path}`
-      const res = await fetch(url)
+      const res = await fetch(url, signal ? { signal } : undefined)
       if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`)
       const buf = Buffer.from(await res.arrayBuffer())
       const rawExt = file.file_path.includes('.') ? file.file_path.split('.').pop() ?? 'bin' : 'bin'
