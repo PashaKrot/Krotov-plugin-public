@@ -54,3 +54,20 @@ sudo systemctl enable --now krot-codex-health.timer
 ```
 
 Профиль агента, токен Telegram и рабочие данные хранятся на сервере пользователя. В каталоге `examples/` лежит конфиг с вымышленными путями.
+
+## Проверка результатов и памяти
+
+Без дополнительной настройки проверка и обучение используют локальный Codex пользователя моста. Если вход через ChatGPT выполнен только на выделенном сервере, можно направить анализ в этот же App Server через отдельный Unix-сокет. Он принимает только запросы проверки итога, короткого ответа и самообучения. Каждая проверка создаёт временный диалог только для чтения с отключёнными инструментами и MCP. Модель выбирает сервер. Доступ к основному сокету и файлам входа пользователю бота не требуется.
+
+Сначала установите реле и настройте `root-backend.json` по инструкции выше. Серверный сокет должен быть виден из изолированной службы, по умолчанию в `/run`. Для установки из корня репозитория выполните команды ниже. В файле `krotov-review.socket` замените `BRIDGE_USER` на выделенного пользователя моста до запуска. Отдельным владельцам нужны разные сокеты и конфигурации.
+
+```bash
+sudo install -o root -g root -m 0644 plugin/scripts/codex-review.py /usr/libexec/krotov-plugin/
+sudo install -o root -g root -m 0644 examples/krotov-review@.service examples/krotov-review.socket /etc/systemd/system/
+sudoedit /etc/systemd/system/krotov-review.socket
+sudo systemctl daemon-reload
+sudo systemctl enable --now krotov-review.socket
+sudo systemctl is-active krotov-review.socket
+```
+
+В приватном `plugin/.env` укажите `KROT_CODEX_REVIEW_SOCKET=/run/krotov-review.sock`. Мосту нужен сокет с режимом `0600`, принадлежащий пользователю службы. Выполните `bun run doctor` из каталога `plugin` и перезапустите мост. Проверьте обычное многошаговое поручение и наличие записи `Task outcome checked` в журнале. При ошибке проверьте журнал экземпляра `krotov-review@*.service` и вход на сервере. Отключение этой интеграции требует убрать переменную сокета и перезапустить мост. Для локальных проверок потребуется вход через CLI.

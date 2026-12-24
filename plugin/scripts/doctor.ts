@@ -97,9 +97,21 @@ export async function runDoctor(
   }
   if (parsed.success) {
     try {
-      const { riskyApprovals, unattended } = resolveCodexApprovalSettings(parsed.data)
+      const { riskyApprovals, unattended, sandbox } = resolveCodexApprovalSettings(parsed.data)
+      if (sandbox === 'danger-full-access') checks.push({ status: 'warning', message: 'Локальный Codex работает с правами пользователя службы без песочницы и карточек команд.' })
       if (riskyApprovals) checks.push({ status: 'ok', message: 'Включён режим карточек для рискованных команд.' })
       if (unattended) checks.push({ status: 'ok', message: 'Мост настроен на подключение к реле без карточек.' })
+      if (parsed.data.KROT_CODEX_REVIEW_SOCKET) {
+        try {
+          const path = parsed.data.KROT_CODEX_REVIEW_SOCKET
+          const socket = statSync(path)
+          if (!socket.isSocket() || (socket.mode & 0o077)) throw new Error()
+          accessSync(path, constants.W_OK)
+          checks.push({ status: 'ok', message: 'Закрытый сокет проверки доступен пользователю моста.' })
+        } catch {
+          checks.push({ status: 'error', message: 'Проверьте KROT_CODEX_REVIEW_SOCKET, владельца сокета и права 0600.' })
+        }
+      }
     } catch (error) {
       checks.push({ status: 'error', message: error instanceof Error ? error.message : 'Проверьте настройки карточек.' })
     }

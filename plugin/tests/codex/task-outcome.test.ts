@@ -116,3 +116,43 @@ test('quoted examples of remaining work do not start a continuation', () => {
   expect(continuationReport(context, 'Шаблон проверен. В нём есть пример ‘Осталось проверить версию Git.’')).toBeUndefined()
   expect(continuationReport(context, 'Проверка ОС готова. Осталось проверить версию `git --version`.')).toBeDefined()
 })
+
+test('public milestone markers can be inside or across Telegram bold spans', () => {
+  for (const [label, expected] of [
+    ['**Веха: туннель проверен.** Далее тест.', '**Туннель проверен.** Далее тест.'],
+    ['**Веха:** проверил. **Готово.**', 'Проверил. **Готово.**'],
+    ['✅ **Веха**: проверил.', 'Проверил.'],
+    ['**✅ Веха: проверяю**', '**Проверяю**'],
+  ] as const) expect(publicProgress(label)).toEqual({ milestone: true, text: expected })
+  expect(publicProgress('**Ответ в чате: проверяю**')).toEqual({ milestone: false, text: '**Проверяю**' })
+  expect(publicProgress('Для примера **Веха: готово**')).toBeUndefined()
+  expect(publicProgress('**Веха:**')).toBeUndefined()
+})
+
+test('recognizes spoken tasks and incomplete checks, never interprets quotes or explicit pauses as a job', () => {
+  for (const text of ['Решите проблему с доставкой. Работай пока проблема не будет решена',
+    'Очередь снова стоит? Решай проблему!', 'Тебе нужно обновить клиент на Linux.', 'Почини связь.',
+    'Разберись с очередью и проверь результат.', 'Заверши перенос и доведи до результата',
+    'Наладь отправку уведомлений', 'Можешь обновить программу на сервере?']) {
+    expect(ownerExecutionTask(text)).toBe(true)
+    expect(unfinishedOwnerTask(text, 'Правку внёс, но результат ещё не проверил.')).toBe(true)
+  }
+  for (const text of ['Не решай проблему.', 'Как обновить систему?', 'Нужно ли обновить систему?',
+    'Что значит «решай проблему»?', 'Он написал: «Проверь сервер».', 'Просто объясни, как исправить сбой.',
+    'Пока ничего не делай. Потом проверь.', 'Ничего не меняй. Только статус.', 'Стоп. Не продолжай.']) {
+    expect(ownerExecutionTask(text)).toBe(false)
+    expect(unfinishedOwnerTask(text, 'Осталось проверить.', true)).toBe(false)
+  }
+  expect(ownerStatusCheck('Всё работает?')).toBe(true)
+  expect(ownerStatusCheck('Получилось?')).toBe(true)
+  expect(continuationReport(automaticContinuation(task).context, 'Могу проверить результат на сервере.')).toBeDefined()
+  expect(continuationReport(automaticContinuation(task).context, 'Все проверки прошли. Могу также настроить оповещения.')).toBeUndefined()
+})
+
+test('accepted cancellation mid-turn supersedes continuation including a previously issued marker', () => {
+  const active = automaticContinuation(task).context
+  for (const stop of ['Стоп', 'Отмени эту задачу.', 'Пока не продолжай', 'Остановись, я передумал', 'Поставь на паузу']) {
+    const paused = updateContinuationScope(active, stop)
+    expect(continuationReport(paused, 'Осталось проверить.\n' + active.marker, true)).toBeUndefined()
+  }
+})

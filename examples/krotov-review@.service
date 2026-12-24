@@ -1,0 +1,27 @@
+[Unit]
+Description=Read-only Codex review for a private Telegram bridge
+
+[Service]
+Type=exec
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/usr/bin/python3 -I -B /usr/libexec/krotov-plugin/codex-review.py
+RuntimeMaxSec=95s
+NoNewPrivileges=yes
+PrivateTmp=yes
+RuntimeDirectory=krotov-review-room
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+UMask=0077

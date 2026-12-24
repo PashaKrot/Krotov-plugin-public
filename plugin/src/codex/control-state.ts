@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { atomicWriteInRoot } from '../autonomy/store.js'
 import { object } from './rpc.js'
 import type { LeaseTicket } from './lease.js'
-import { ownerExecutionTask } from './continuation.js'
+import { reviewCandidate } from './continuation.js'
 import { isReasoningEffort, type ReasoningEffort } from './reasoning.js'
 
 const filename = 'codex-controls.json'
@@ -16,7 +16,7 @@ export class ControlState {
   goalThread: string | undefined
   goalDeliveryPending: boolean | undefined
   goalTextDelivery: 'sending' | 'sent' | undefined
-  pendingOwnerTask: { thread: string; objective: string; goalObjective?: string } | undefined
+  pendingOwnerTask: { thread: string; objective: string; goalObjective?: string; waitingSince?: number; checkpoint?: string } | undefined
   private threads: string[]
   private goalLeases: Record<string, LeaseTicket>
   private goalFiles: Record<string, FileDelivery>
@@ -38,9 +38,12 @@ export class ControlState {
     const pending = object(data.pendingOwnerTask)
     if (typeof pending.thread === 'string' && /^[a-z0-9-]{1,100}$/i.test(pending.thread) &&
         typeof pending.objective === 'string' && pending.objective.length <= 4000 &&
-        ownerExecutionTask(pending.objective)) {
+        reviewCandidate(pending.objective)) {
       this.pendingOwnerTask = {
         thread: pending.thread, objective: pending.objective,
+        ...(typeof pending.checkpoint === 'string' && pending.checkpoint.length <= 800 ? { checkpoint: pending.checkpoint } : {}),
+        ...(typeof pending.waitingSince === 'number' && Number.isSafeInteger(pending.waitingSince)
+          ? { waitingSince: pending.waitingSince } : {}),
         ...(typeof pending.goalObjective === 'string' && Array.from(pending.goalObjective).length <= 4000
           ? { goalObjective: pending.goalObjective } : {}),
       }
@@ -78,11 +81,11 @@ export class ControlState {
     }
   }
 
-  setPendingOwnerTask(thread: string | null, objective?: string, goalObjective?: string): void {
+  setPendingOwnerTask(thread: string | null, objective?: string, goalObjective?: string, waitingSince?: number, checkpoint?: string): void {
     const previous = this.pendingOwnerTask
     if (!thread || (!objective && previous?.thread !== thread) ||
-        (previous?.thread === thread && previous.objective === objective && previous.goalObjective === goalObjective)) return
-    this.pendingOwnerTask = objective ? { thread, objective, ...(goalObjective ? { goalObjective } : {}) } : undefined
+        (previous?.thread === thread && previous.objective === objective && previous.goalObjective === goalObjective && previous.waitingSince === waitingSince && previous.checkpoint === checkpoint)) return
+    this.pendingOwnerTask = objective ? { thread, objective, ...(waitingSince ? { waitingSince } : {}), ...(checkpoint ? { checkpoint } : {}), ...(goalObjective ? { goalObjective } : {}) } : undefined
     try { this.save(this.mirror, this.model, this.threads) } catch (error) {
       this.pendingOwnerTask = previous
       throw error

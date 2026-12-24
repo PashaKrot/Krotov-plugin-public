@@ -189,7 +189,7 @@ test('does not bypass an older quoted message or merge across a synthetic task',
     const eligible = (item: Message) => item.message_id > 0 && !!item.text && !item.reply_to_message
     inbox.receive(message(7, { text: 'Intro' }))
     inbox.take()
-    inbox.receive(message(8, { text: 'Quoted update', reply_to_message: message(6) }))
+    inbox.receive(message(8, { text: 'Quoted update', reply_to_message: message(6) as NonNullable<Message['reply_to_message']> }))
     inbox.receive(message(9, { text: 'Forward' }))
     inbox.receive(message(-10, { text: 'Synthetic task' }))
     inbox.receive(message(11, { text: 'Another text' }))

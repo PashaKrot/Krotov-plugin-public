@@ -25,6 +25,7 @@ export type PolicyApprovalRequest = ApprovalRequest & {
 
 type Settings = {
   cwd: string
+  sandbox?: 'workspace-write' | 'danger-full-access'
   stateFile: string
   env: NodeJS.ProcessEnv
   command?: readonly [string, ...string[]]
@@ -175,7 +176,7 @@ export class CodexSession {
     const source = await this.attachGoalThread()
     const response = await this.rpc.request('thread/fork', {
       threadId: source, cwd: this.settings.cwd, excludeTurns: true,
-      approvalPolicy: this.approvalPolicy, sandbox: 'workspace-write',
+      approvalPolicy: this.approvalPolicy, sandbox: this.settings.sandbox ?? 'workspace-write',
     })
     const id = object(response.thread).id
     if (typeof id !== 'string' || !id || id === source) throw new Error('Codex did not return a forked thread')
@@ -315,7 +316,7 @@ export class CodexSession {
 
   async run(text: string, imagePaths: readonly string[] = [], onStarted?: (turnId: string) => void): Promise<Result> {
     return this.withTurn(async (threadId, turn) => {
-      turn.onStarted = onStarted
+      if (onStarted) turn.onStarted = onStarted
       const model = this.settings.selectedModel?.() ?? this.settings.model
       const selectedEffort = this.settings.selectedReasoningEffort?.()
       const catalog = this.modelCatalog ?? await this.models().catch(() => [])
@@ -453,7 +454,7 @@ export class CodexSession {
     const options = {
       cwd: this.settings.cwd,
       approvalPolicy: this.approvalPolicy,
-      sandbox: 'workspace-write',
+      sandbox: this.settings.sandbox ?? 'workspace-write',
       ...(model ? { model } : {}),
     }
     const reply = expected

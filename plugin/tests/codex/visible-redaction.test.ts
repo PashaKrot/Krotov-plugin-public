@@ -17,7 +17,7 @@ test('Telegram masks a value split across HTML formatting and numeric entities',
   const raw = {
     async sendMessage(_chat: string, text: string) { outgoing.push(text); return { message_id: 1 } },
     async editMessageText(_chat: string, _id: number, text: string) { outgoing.push(text) },
-  } as TelegramApi
+  } as unknown as TelegramApi
   const api = createSafeTelegramApi(raw, log, protectedValues)
   const text = '<b>Header</b> fixture-<i>&#x26;</i>-value'
   await api.sendMessage('test-chat', text, { parse_mode: 'HTML' })
@@ -29,7 +29,7 @@ test('Telegram drops HTML links with protected targets and keeps the remaining f
   const outgoing: string[] = []
   const raw = {
     async sendMessage(_chat: string, text: string) { outgoing.push(text); return { message_id: 1 } },
-  } as TelegramApi
+  } as unknown as TelegramApi
   const api = createSafeTelegramApi(raw, log, protectedValues)
   await api.sendMessage('test-chat', '<b>Start</b> <a href="https://example.com/?value=fixture-&#38;-value">link</a>',
     { parse_mode: 'HTML' })
@@ -45,7 +45,7 @@ test('a masked MarkdownV2 message is sent using its sanitized HTML format', asyn
       outgoing.push({ text, mode: opts.parse_mode })
       return { message_id: 1 }
     },
-  } as TelegramApi
+  } as unknown as TelegramApi
   const api = createSafeTelegramApi(raw, log, ['fixture-value'])
   await api.sendMessage('test-chat', String.raw`*Start* fixture\-__value__`, { parse_mode: 'MarkdownV2' })
   expect(outgoing).toEqual([{ text: '<b>Start</b> [REDACTED]', mode: 'HTML' }])
@@ -58,7 +58,7 @@ test('unsupported MarkdownV2 syntax is sent literally so Telegram cannot combine
       outgoing.push({ text, mode: opts.parse_mode })
       return { message_id: 1 }
     },
-  } as TelegramApi
+  } as unknown as TelegramApi
   const api = createSafeTelegramApi(raw, log, ['fixture-value'])
   const source = String.raw`>fixture\-value`
   await api.sendMessage('test-chat', source, { parse_mode: 'MarkdownV2' })
@@ -69,7 +69,7 @@ test('Rich replies use the guarded fallback when a rendered value requires maski
   const sends: string[] = []
   const raw = {
     async sendRichMessage(_chat: string, markdown: string) { sends.push(markdown); return { message_id: 7 } },
-  } as TelegramApi
+  } as unknown as TelegramApi
   const api = createSafeTelegramApi(raw, log, protectedValues, createRichLatch())
   expect(await api.sendRichMessage('test-chat', 'fixture-**&**-value', {})).toEqual({ fallback: true })
   const alsoProtected = createSafeTelegramApi(raw, log, ['demo-value'], createRichLatch())

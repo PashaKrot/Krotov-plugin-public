@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Message } from 'grammy/types'
 
 const continuationMarker = /(?:^|\r?\n)KROT_CONTINUE_[a-f0-9-]{36}\s*$/u
-export type ContinuationContext = { marker: string; objective: string; statusQuestion?: string }
+export type ContinuationContext = { marker: string; objective: string; statusQuestion?: string; evidence?: boolean; checkpoint?: string }
 
 export const followUpInstructions = 'Новая реплика владельца из Telegram во время текущей задачи. ' +
   'Если он задаёт вопрос или просит статус, ответь сразу отдельной публичной репликой «Ответ в чате: …» ' +
@@ -10,6 +10,8 @@ export const followUpInstructions = 'Новая реплика владельц�
   'Отдельное действие, не относящееся к текущей задаче, выполни после её завершения.'
 
 export function normalizeChatReply(text: string): string {
+  const progress = publicProgress(text)
+  if (progress) return progress.text
   return text.replace(/^\s*(?:Ответ\s+в\s+чате\s*:|\*\*Ответ\s+в\s+чате(?:\s*:\*\*|\*\*\s*:))\s*/iu, '')
 }
 
@@ -42,11 +44,12 @@ export function hideContinuationMarker(text: string): string {
   return text.replace(continuationMarker, '')
 }
 
-const actionRequest = /(?:^|[^а-яё])(не[\t ]+)?(?:проверь|проверяй|настрой|подключи|поставь|установи|сделай|поправь|исправь|доделай|доделывай|продолжи|продолжай|выполни|выполняй|доведи|перенеси|найди|включи|переключи|обнови|перезапусти|перезапускай|сверь|сверяй|разверни|замени|заменяй|убери|убирай|удали|удаляй|запусти|запускай)(?![а-яё])|\b((?:do not|don't)[\t ]+)?(?:check|configure|install|fix|finish|continue|deploy|enable|update|verify|restart|replace|start)\b/giu
-const statusRequest = /(?:что\s+(?:у нас|там|с\s)|как\s+(?:там|ид[её]т|продвигается)|вс[её]\s+готово|какой\s+статус|на\s+каком\s+этапе|что\s+осталось|сколько\s+осталось|what(?:'s| is) (?:the status|left)|how(?:'s| is) (?:it|the work) going)/iu
+const actionRequest = /(?:^|[^а-яё])(не[\t ]+)?(?:разрули|реши(?:те)?|решай(?:те)?|работай(?:те)?|почини(?:те)?|наладь|разберись|разберитесь|заверши|отремонтируй|проверь(?:те)?|проверяй|настрой|подключи|поставь|установи|сделай|поправь|исправь|доделай|доделывай|продолжи|продолжай|выполни|выполняй|доведи|перенеси|найди|включи|переключи|обнови|перезапусти|перезапускай|сверь|сверяй|разверни|замени|заменяй|убери|убирай|удали|удаляй|запусти|запускай)(?![а-яё])|\b((?:do not|don't)[\t ]+)?(?:check|configure|install|fix|finish|continue|deploy|enable|update|verify|restart|replace|start)\b/giu
+const statusRequest = /(?:что\s+(?:у нас|там|с\s)|как\s+(?:там|ид[её]т|продвигается)|вс[её]\s+(?:готово|работает)|^\s*(?:получилось|закончил|готово)\s*[?.!]*$|какой\s+статус|на\s+каком\s+этапе|что\s+осталось|сколько\s+осталось|what(?:'s| is) (?:the status|left)|how(?:'s| is) (?:it|the work) going)/iu
 const statusOnly = /(?:ничего\s+не\s+(?:меняй|делай|запускай)|пока\s+не\s+(?:меняй|запускай|продолжай)|(?:только|просто)\s+(?:скажи|ответь|сообщи|объясни)|\b(?:only|just)\s+(?:tell|explain|answer)\b)/iu
 const planOnly = /(?:только|просто)\s+(?:план(?!\p{L})|(?:предложи|составь|покажи|пришли|набросай|подготовь|дай)\s+(?:[\p{L}-]+\s+){0,3}план(?!\p{L}))|\b(?:only|just)\s+(?:propose|draft|outline)\s+(?:a |the )?plan\b/iu
 const waitsForOwner = /(?:(?:дождись|жди|после)\s+(?:моего|моей)\s+[«"'„]?(?:давай|го|сигнала|согласия|разрешения|подтверждения|команды)(?!\p{L})|пока\s+не\s+(?:начинай|приступай|выполняй)(?!\p{L})|не\s+(?:начинай|приступай|выполняй)[^.!?\n]{0,80}\s+без\s+моего\s+(?:согласия|разрешения|подтверждения)(?!\p{L})|\b(?:wait\s+for|after)\s+my\s+(?:approval|go-ahead|confirmation)\b)/iu
+const indirectTask = /(?:^|[.!?,]\s*)(?:(?:тебе\s+(?:нужно|надо|необходимо)|можешь(?:\s+ли)?(?:\s+ты)?|прошу|давай|нужно|надо)\s+)(?:пожалуйста[,]?\s+)?(?:решить|проверить|исправить|починить|обновить|сделать|настроить|установить|запустить|продолжить|найти|устранить|подключить|закончить|восстановить)(?!\p{L})/iu
 const howTo = /^(?:(?:подскажи|скажи|объясни|расскажи)[, ]+)?как\s|^(?:tell me )?how\s/iu
 const repairQuestion = /^\s*(?:а\s+)?почему\s+(?:ты\s+)?не\s+(?:проверил|сделал|продолжил|закончил)(?![а-яё])/iu
 const externalBlocker = /(?:доступ запрещ[её]н|доступа нет|нет доступа|не хватает прав|нужен доступ)/iu
@@ -73,7 +76,10 @@ function instructionText(text: string): string {
 
 function discussionOnly(text: string): boolean {
   const prose = instructionText(text)
-  return statusOnly.test(prose) || planOnly.test(prose) || waitsForOwner.test(prose)
+  // A read-only diagnosis is still a task. Keep the restriction in the original objective.
+  const checks = /(?:^|[\s,])(?:проверь(?:те)?|сверь|найди|разберись|диагностируй)(?!\p{L})/iu.test(prose)
+  const scope = checks ? prose.replace(/ничего\s+не\s+меняй(?!\p{L})/giu, ' ') : prose
+  return statusOnly.test(scope) || planOnly.test(prose) || waitsForOwner.test(prose)
 }
 
 export function ownerTaskResume(text: string | undefined): boolean {
@@ -87,12 +93,24 @@ export function ownerTaskNeedsProposal(text: string | undefined): boolean {
 }
 
 export function ownerTaskWithdrawn(text: string | undefined): boolean {
-  return /(?:^|[.!?]\s+)(?:пока\s+)?(?:не\s+продолжай|отмени(?:\s+(?:эту|текущую)\s+задачу)?|останови(?:сь|\s+(?:эту|текущую)\s+задачу)?|stop|cancel (?:this|the) task)(?=$|[,!.?])/iu.test(text?.trim() ?? '')
+  return /(?:^|[.!?]\s+)(?:пока\s+)?(?:стоп|поставь\s+(?:(?:эту\s+)?задачу\s+)?на\s+паузу|не\s+продолжай|отмени(?:\s+(?:(?:эту|текущую)\s+)?задачу)?|останови(?:сь|\s+(?:(?:эту|текущую)\s+)?задачу)?|stop|cancel (?:this|the) task)(?=$|[,!.?])/iu.test(text?.trim() ?? '')
 }
 
 export function ownerExecutionTask(text: string | undefined): boolean {
   return !!text && !ownerTaskWithdrawn(text) && !discussionOnly(text) && !howTo.test(text) &&
-    (jointAction.test(text.trim()) || Array.from(text.matchAll(actionRequest)).some(match => !match[1] && !match[2]))
+    (jointAction.test(text.trim()) || indirectTask.test(instructionText(text)) ||
+      Array.from(instructionText(text).matchAll(actionRequest)).some(match => !match[1] && !match[2]))
+}
+
+// Route natural-language requests with no imperative verb to the isolated review.
+// This predicate alone must never start work.
+export function reviewCandidate(text: string | undefined): boolean {
+  if (!text || ownerTaskWithdrawn(text) || discussionOnly(text) || howTo.test(text)) return false
+  if (ownerExecutionTask(text)) return true
+  const body = instructionText(text).trim()
+  if (/^(?:объясни|опиши|поясни|расскажи|покажи только|подскажи|что значит|что такое|почему|зачем)(?!\p{L})/iu.test(body)) return false
+  return !!ownerContinuationObjective(body) && (body.length >= 40 ||
+    /^(?:[а-яё-]{3,}(?:уй|ите|ни|ри|ай|ь)|(?:хочу|прошу|надо|нужно|нужна|помоги)\s+)(?!\p{L})/iu.test(body))
 }
 
 export function ownerStatusCheck(text: string | undefined): boolean {
@@ -139,12 +157,15 @@ export function directOwnerTask(message: Message, transcript?: string, editing =
 }
 
 export function updateContinuationScope(context: ContinuationContext, text: string | undefined): ContinuationContext {
-  if (!text || (!waitsForOwner.test(instructionText(text)) &&
+  if (text && ownerTaskWithdrawn(text)) return { ...context, objective: 'Стоп' }
+  if (!text || (!waitsForOwner.test(instructionText(text)) && !ownerExecutionTask(text) &&
       !/^(?:(?:хорошо|давай|да|ок(?:ей)?)[, ]+(?:но\s+)?)?(?:уточнение(?:\s+по\s+задаче)?\s*[:,.]|поправка\s*[:,.]|(?:только|без|вместо|не)\s)/iu.test(text)) ||
       /^(?:только|просто)\s+(?:скажи|ответь|сообщи|объясни)/iu.test(text) ||
       ownerStatusCheck(text) || ownerTaskWithdrawn(text)) return context
   const update = 'Актуальное уточнение владельца к объёму поручения: ' + text.slice(0, 1000)
-  const objective = context.objective.slice(0, 3900 - update.length) + '\n' + update
+  // Do not truncate the original restrictions to make room for a follow-up.
+  if (text.length > 1000 || context.objective.length + update.length >= 4000) return { ...context, objective: 'Стоп' }
+  const objective = context.objective + '\n' + update
   return { ...context, objective }
 }
 
@@ -171,7 +192,10 @@ export function unfinishedOwnerTask(objective: string | undefined, report: strin
     acknowledgedGrant.test(stated) && unfinished.test(stated) && alternativeRoute.test(stated))
   if ((action || repairQuestion.test(objective)) && acknowledgedGrant.test(stated) && unfinished.test(stated)) return true
   const steps = stated.split(/[.!?\n]/u).filter(sentence => !optional.test(sentence) && !negatedStep.test(sentence))
+  const missingCheck = /(?:ещ[её]\s+|пока\s+)?не\s+(?:проверил[аи]?|проверен[аоы]?|подтвердил[аи]?|завершил[аи]?|закончил[аи]?|сделал[аи]?|выполнил[аи]?)(?!\p{L})/iu
+  const offeredCheck = /^\s*(?:я\s+)?(?:могу|готов)\s+(?:сам\s+)?(?:проверить|продолжить|завершить|довести|закончить)(?!\p{L})/iu
   return action && (openPlan || redundantAsk || steps.some(sentence =>
+    missingCheck.test(sentence) || offeredCheck.test(sentence) ||
     remaining.test(sentence) || stepInReport.test(sentence) || (unfinished.test(stated) && afterPrerequisite.test(sentence))))
 }
 
@@ -186,9 +210,14 @@ export function continuationReport(context: ContinuationContext, report: string,
 }
 
 export function publicProgress(commentary: string): { milestone: boolean; text: string } | undefined {
-  const match = /^\s*((?:✅\s*)?Веха|Ответ в чате):\s*([\s\S]+)$/iu.exec(commentary)
-  const text = match?.[2]?.trim()
-  if (!text) return
-  return { milestone: !/^Ответ в чате$/iu.test(match![1]!),
-    text: text.replace(/^([*_~#>\s-]*)(\p{Ll})/u, (_, prefix, letter) => prefix + letter.toLocaleUpperCase('ru')) }
+  const match = /^\s*(?:✅\s*)?(\*\*)?(?:✅\s*)?(Веха|Ответ в чате)(\*\*)?\s*:\s*([\s\S]*)$/iu.exec(commentary)
+  if (!match) return
+  let body = match[4]!.trim()
+  if (match[1] && !match[3]) {
+    if (body.startsWith('**')) body = body.slice(2).trimStart()
+    else if (body.includes('**')) body = '**' + body
+  }
+  if (!body) return
+  return { milestone: /^Веха$/iu.test(match[2]!),
+    text: body.replace(/^([*_~#>\s-]*)(\p{Ll})/u, (_, prefix, letter) => prefix + letter.toLocaleUpperCase('ru')) }
 }

@@ -49,6 +49,18 @@ test('sends high by default and the selected supported effort on the next turn o
   expect((await session.run('report effort')).text).toBe('["gpt-small","medium"]')
 })
 
+test('the chosen local sandbox applies on start and resume without changing the paired user', async () => {
+  const f = fixture()
+  for (const step of ['start','resume']) {
+    const session = f.create({ sandbox: 'danger-full-access', env: { ...process.env, KROT_TEST_SANDBOX: 'danger-full-access' } })
+    await session.initialize()
+    const id = session.currentThread
+    expect((await session.run(step)).text).toBe(step)
+    if (step === 'resume') expect(session.currentThread).toBe(id)
+    session.close()
+  }
+})
+
 test('keeps the final answer and resumes the same thread after restart', async () => {
   const state = fixture()
   const first = state.create()

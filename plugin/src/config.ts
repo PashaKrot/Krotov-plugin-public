@@ -431,6 +431,12 @@ export const AppConfigSchema = z.object({
   guest_mode: z.object({
     enabled: z.boolean().default(false),
     allowed_user_ids: z.array(z.number().int().positive()).optional(),
+    codex: z.object({
+      executable: z.string().min(1),
+      sandbox_script: z.string().min(1),
+      home: z.string().min(1),
+      model: z.string().min(1).optional(),
+    }).optional(),
   }).optional(),
   // Rich Messages (M1, 2026-06-14) — Telegram Bot API 10.1. When enabled, a
   // DM reply whose format is html/rich ships as ONE raw-markdown message that
@@ -522,6 +528,9 @@ export const RuntimeEnvSchema = z.object({
   KROT_CODEX_APPROVAL_MODE: z.enum(['standard', 'risky']).optional(),
   KROT_CODEX_PROXY: z.string().optional(),
   KROT_CODEX_PROXY_APPROVAL_POLICY: z.enum(['on-request', 'never']).optional(),
+  KROT_CODEX_SANDBOX: z.enum(['workspace-write', 'danger-full-access']).optional(),
+  KROT_CODEX_TASK_REVIEW: z.enum(['0', '1']).default('1'),
+  KROT_CODEX_REVIEW_SOCKET: z.string().refine(value => isAbsolute(value) && !value.includes('\0')).optional(),
   TELEGRAM_WEBHOOK_HOST: z.string().optional(),
   TELEGRAM_WEBHOOK_PORT: z.coerce.number().int().min(0).optional(),
   TELEGRAM_WEBHOOK_TOKEN: z.string().optional(),
@@ -622,7 +631,11 @@ export function resolveCodexApprovalSettings(env: RuntimeEnv) {
   if (proxy && !unattended && !approvalsEnabled) {
     throw new Error('Для реле Codex включите KROT_CODEX_APPROVALS=1 или выберите KROT_CODEX_PROXY_APPROVAL_POLICY=never.')
   }
-  return { proxy, approvalsEnabled, riskyApprovals, unattended }
+  const sandbox = env.KROT_CODEX_SANDBOX ?? 'workspace-write'
+  if (sandbox === 'danger-full-access' && (proxy || env.KROT_CODEX_APPROVALS !== '0')) {
+    throw new Error('Без песочницы можно запускать только локальный Codex с явным KROT_CODEX_APPROVALS=0.')
+  }
+  return { proxy, approvalsEnabled, riskyApprovals, unattended, sandbox }
 }
 
 // ─────────────────────────────────────────────────────────────────────

@@ -153,3 +153,18 @@ test('sends an album as one request and downloads a GIF only once', async () => 
   expect(getDownloaded()).toBe('large')
   expect(gif).toMatchObject({ kind: 'input', text: expect.stringContaining('clip.gif'), images: [] })
 })
+
+test('unlabelled evidence never replaces a diagnosis with an invented description request', async () => {
+  const { deps } = fixture()
+  globalThis.fetch = Object.assign(async () => new Response('body'), { preconnect: originalFetch.preconnect })
+  for (const media of [
+    { photo: [{ ...baseFile, file_id: 'large', width: 100, height: 100 }] },
+    { document: { ...baseFile, file_name: 'check.txt' } },
+    { audio: { ...baseFile, duration: 1 } },
+  ]) {
+    const input = await prepareMedia(media, deps)
+    expect(input.kind).toBe('input')
+    expect(input.text).not.toMatch(/опиши|открой приложенный/iu)
+    expect(input.text).toContain('без подписи')
+  }
+})

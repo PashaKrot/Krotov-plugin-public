@@ -1,3 +1,4 @@
+import { connect } from 'node:net'
 import { CodexRpc, object } from './rpc.js'
 
 const outputSchema = {
@@ -26,6 +27,12 @@ export async function requestStructured(
   cwd: string, env: NodeJS.ProcessEnv, prompt: string, schema: Record<string, unknown>, signal: AbortSignal,
   model?: string, command?: readonly [string, ...string[]],
 ): Promise<string> {
+  if (env.KROT_CODEX_REVIEW_SOCKET && !command) {
+    const properties = object(schema.properties)
+    const kind = properties.verdict ? 'outcome' : properties.entries ? 'learning' : properties.answer ? 'side' : undefined
+    if (!kind || !env.KROT_CODEX_REVIEW_SOCKET.startsWith('/')) throw new Error('Unsupported structured review')
+    return socketReview(env.KROT_CODEX_REVIEW_SOCKET, kind, prompt, signal)
+  }
   const completed = Promise.withResolvers<string | undefined>()
   let threadId: string | undefined
   let turnId: string | undefined
@@ -84,6 +91,7 @@ export async function requestStructured(
     threadId = thread.id
     const result = await rpc.request('turn/start', {
       threadId, input: [{ type: 'text', text: prompt, text_elements: [] }], outputSchema: schema,
+      ...(object(schema.properties).verdict ? { effort: 'low' } : {}),
     })
     const turn = object(result.turn)
     if (typeof turn.id !== 'string') throw new Error('Review turn was not started')
@@ -101,4 +109,39 @@ export async function requestStructured(
     // This connection owns only the temporary local App Server process.
     rpc.close()
   }
+}
+
+// The restricted local service has no arbitrary RPC or file access interface.
+function socketReview(path: string, kind: string, prompt: string, signal: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const until = AbortSignal.any([signal, AbortSignal.timeout(90_000)])
+    until.throwIfAborted()
+    const socket = connect({path})
+    let response = ''
+    const fail = () => {
+      socket.destroy()
+      reject(new Error('Read-only review failed'))
+    }
+    until.addEventListener('abort', fail, { once: true })
+    socket.setEncoding('utf8')
+    socket.once('connect', () => socket.write(JSON.stringify({ kind, prompt }) + '\n'))
+    socket.on('data', chunk => {
+      response += chunk
+      if (response.length > 12000) fail()
+      else if (response.includes('\n')) {
+        const raw = response.trim()
+        try {
+          const obj = object(JSON.parse(raw))
+          if (obj.error || !Object.keys(obj).length) return fail()
+          resolve(raw)
+          socket.destroy()
+        } catch { fail() }
+      }
+    })
+    socket.once('error', fail)
+    socket.once('close', () => {
+      until.removeEventListener('abort', fail)
+      if (!response.includes('\n')) reject(new Error('Review ended without a response'))
+    })
+  })
 }

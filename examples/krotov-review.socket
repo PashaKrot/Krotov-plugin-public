@@ -1,0 +1,14 @@
+[Unit]
+Description=Local Codex read-only review socket
+
+[Socket]
+ListenStream=/run/krotov-review.sock
+# Set SocketUser to the unprivileged bridge account before installation.
+SocketUser=BRIDGE_USER
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

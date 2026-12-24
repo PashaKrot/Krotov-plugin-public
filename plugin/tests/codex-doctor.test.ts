@@ -7,6 +7,31 @@ import { getStatePaths, loadConfig, resolveCodexApprovalSettings, RuntimeEnvSche
 
 const token = '100001:fake-token-with-enough-characters'
 
+test('only explicit local opt-in can change the owner sandbox, never a relay or a card setting', () => {
+  const plain = { TELEGRAM_BOT_TOKEN: token }
+  const profile = { ...plain, KROT_CODEX_SANDBOX: 'danger-full-access', KROT_CODEX_APPROVALS: '0' }
+  const resolve = (env: NodeJS.ProcessEnv) => resolveCodexApprovalSettings(RuntimeEnvSchema.parse(env))
+  expect(resolve(plain).sandbox).toBe('workspace-write')
+  expect(resolve({ ...plain, KROT_CODEX_APPROVALS: '0' }).sandbox).toBe('workspace-write')
+  expect(resolve({ ...plain, KROT_CODEX_APPROVAL_MODE: 'risky', KROT_CODEX_APPROVALS: '1' }).sandbox).toBe('workspace-write')
+  expect(resolve(profile)).toMatchObject({ sandbox: 'danger-full-access', approvalsEnabled: false })
+  expect(checkDoctorConfig({ ...plain, KROT_CODEX_SANDBOX: 'unknown' })).toBe(1)
+  expect(checkDoctorConfig({ ...profile, KROT_CODEX_APPROVALS: undefined })).toBe(1)
+  expect(checkDoctorConfig({ ...profile, KROT_CODEX_APPROVALS: '1' })).toBe(1)
+  expect(checkDoctorConfig({ ...profile, KROT_CODEX_PROXY: '/usr/libexec/example-relay',
+    KROT_CODEX_PROXY_APPROVAL_POLICY: 'never' })).toBe(1)
+  expect(resolve({ ...plain, KROT_CODEX_PROXY: '/usr/libexec/example-relay',
+    KROT_CODEX_PROXY_APPROVAL_POLICY: 'never' }).sandbox).toBe('workspace-write')
+})
+
+test('completion checks default to the isolated local CLI, optional socket and explicit opt-out', () => {
+  const base = { TELEGRAM_BOT_TOKEN: token }
+  expect(RuntimeEnvSchema.parse(base).KROT_CODEX_TASK_REVIEW).toBe('1')
+  expect(checkDoctorConfig({ ...base, KROT_CODEX_TASK_REVIEW: 'off' })).toBe(1)
+  expect(checkDoctorConfig({ ...base, KROT_CODEX_TASK_REVIEW: '0' })).toBe(0)
+  expect(checkDoctorConfig({ ...base, KROT_CODEX_REVIEW_SOCKET: 'relative.sock' })).toBe(1)
+})
+
 test('doctor requires an absolute relay path for the explicit no-card mode', () => {
   const env = { TELEGRAM_BOT_TOKEN: token, KROT_CODEX_PROXY_APPROVAL_POLICY: 'never' }
   expect(checkDoctorConfig(env)).toBe(1)

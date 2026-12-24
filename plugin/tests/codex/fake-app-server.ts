@@ -86,7 +86,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         } })
         break
       }
-      if (!['never', 'on-request'].includes(params.approvalPolicy) || params.sandbox !== 'workspace-write') {
+      if (!['never', 'on-request'].includes(params.approvalPolicy) ||
+          params.sandbox !== (process.env.KROT_TEST_SANDBOX ?? 'workspace-write')) {
         emit({ id, error: { code: -32602, message: 'Unexpected sandbox policy' } })
         break
       }
