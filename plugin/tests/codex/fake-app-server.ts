@@ -53,6 +53,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'account/read':
       respond({ account: { type: process.argv[2] ?? 'chatgpt' } })
       break
+    case 'krot/admin/check':
+      respond({ ready: process.argv[3] === 'admin' && params.cwd === process.cwd() && params.inbox.endsWith('/inbox') })
+      break
     case 'account/rateLimits/read':
       respond({ rateLimits: { primary: { usedPercent: 16.8, windowDurationMins: 300 } } })
       break

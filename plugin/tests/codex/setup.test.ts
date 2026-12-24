@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { resolveCodexApprovalSettings, RuntimeEnvSchema } from '../../src/config.js'
 
 const source = resolve(import.meta.dir, '../../..')
 const temporary: string[] = []
@@ -23,7 +24,7 @@ function checkout() {
   mkdirSync(join(repo, 'examples'))
   mkdirSync(bin)
   mkdirSync(home)
-  for (const file of ['install.sh', 'update.sh', 'plugin/scripts/setup-common.sh', 'examples/AGENTS.md']) {
+  for (const file of ['install.sh', 'update.sh', 'plugin/scripts/setup-common.sh', 'examples/AGENTS.md', 'examples/ADMIN.md']) {
     if (existsSync(join(source, file))) cpSync(join(source, file), join(repo, file))
   }
   writeFileSync(join(repo, '.gitignore'), 'plugin/.env\nplugin/node_modules/\n')
@@ -40,6 +41,8 @@ if [[ "$*" == *' test' && -f broken ]]; then exit 8; fi
 if [[ "$*" == *'run doctor' && -v FAIL_DOCTOR ]]; then exit 9; fi
 if [[ "$*" == --env-file* && "$1" != --env-file=* ]]; then exit 13; fi`)
   stub('codex', 'exit 0')
+  // The host running an update may be in different groups than our fixture.
+  stub('id', 'if [[ $1 == -Gn ]]; then echo users; else exec /usr/bin/id "$@"; fi')
   stub('curl', `printf 'curl\\n' >> "$SETUP_CALLS"
 input=$(cat)
 [[ "$*" != *"setup_fixture_token"* ]] || exit 10
@@ -195,6 +198,52 @@ test('install configures a private owner and checks doctor without starting the 
   expect(repeated.code, repeated.text).toBe(0)
   expect(readFileSync(file, 'utf8')).toBe(saved)
   expect(readFileSync(profile, 'utf8')).toBe('A custom profile\n')
+})
+
+test('new roles start without cards, preserve isolation and never upgrade an existing account', () => {
+  for (const role of ['assistant', 'admin', ''] as const) {
+    const { repo, env, home } = checkout()
+    const install = (...args: string[]) => command(repo, env, 'bash', './install.sh', '--non-interactive',
+      '--owner-id', '42', '--agent-name', 'Луна', ...args)
+    const first = install(...(role ? ['--profile', role] : []))
+    expect(first.code, first.text).toBe(0)
+    const file = join(repo, 'plugin/.env')
+    const saved = readFileSync(file, 'utf8')
+    const settings = resolveCodexApprovalSettings(RuntimeEnvSchema.parse(
+      Object.fromEntries(saved.trim().split('\n').map(line => line.split('=')))))
+    expect(settings.approvalsEnabled).toBe(false)
+    expect(settings.sandbox).toBe(role ? 'danger-full-access' : 'workspace-write')
+    expect(settings.proxy).toBe(role === 'admin' ? '/usr/libexec/krotov-plugin/codex-root-relay.py' : undefined)
+    expect(settings.unattended).toBe(role === 'admin')
+    const instructions = readFileSync(join(home, 'krotov-workspace/AGENTS.md'), 'utf8')
+    expect(instructions.includes('assistant-control.py')).toBe(role === 'admin')
+    expect(install('--profile', role === 'admin' ? 'assistant' : 'admin').code).not.toBe(0)
+    expect(install().code).toBe(0)
+    expect(readFileSync(file, 'utf8')).toBe(saved)
+  }
+})
+
+test('setup rejects role confusion and never starts the admin bridge on failed doctor', () => {
+  const { repo, env } = checkout()
+  const run = (...args: string[]) => command(repo, { ...env, FAIL_DOCTOR: '1' }, 'bash', './install.sh',
+    '--non-interactive', '--owner-id', '42', '--start', ...args)
+  for (const bad of [['--profile', 'other'], ['--profile', 'assistant', '--profile', 'admin'],
+    ['--profile', 'admin', '--approval-mode', 'risky'], ['--approval-mode', 'standard']]) {
+    expect(run(...bad).code).not.toBe(0)
+    expect(existsSync(env.SETUP_CALLS)).toBe(false)
+  }
+  expect(run('--profile', 'admin').code).not.toBe(0)
+  expect(readFileSync(env.SETUP_CALLS, 'utf8')).not.toContain('systemctl')
+})
+
+test('a fresh assistant does not inherit membership of a privileged service group', () => {
+  const { root, repo, env } = checkout()
+  writeFileSync(join(root, 'bin/id'), '#!/bin/bash\nif [[ $1 == -Gn ]]; then echo "users sudo"; else exec /usr/bin/id "$@"; fi\n', { mode: 0o700 })
+  const result = command(repo, env, 'bash', './install.sh', '--profile', 'assistant', '--non-interactive', '--owner-id', '42')
+  expect(result.code).not.toBe(0)
+  expect(result.text).toContain('sudo')
+  expect(existsSync(env.SETUP_CALLS)).toBe(false)
+  expect(existsSync(join(repo, 'plugin/.env'))).toBe(false)
 })
 
 test('a fresh installation preserves the profile already present in the selected workspace', () => {

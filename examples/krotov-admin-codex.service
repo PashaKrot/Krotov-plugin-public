@@ -1,0 +1,21 @@
+[Unit]
+Description=Private Codex App Server for the administrator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=root
+UMask=0077
+StateDirectory=krotov-admin-codex
+StateDirectoryMode=0700
+RuntimeDirectory=krotov-admin-codex
+RuntimeDirectoryMode=0700
+WorkingDirectory=/var/lib/krotov-admin-codex
+Environment=HOME=/var/lib/krotov-admin-codex
+Environment=CODEX_HOME=/var/lib/krotov-admin-codex/.codex
+ExecStart=/usr/local/bin/codex app-server --listen unix:///run/krotov-admin-codex/app-server.sock
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target

@@ -22,6 +22,10 @@ assert parse_config(first).restart_unit == 'sample.service'
 assert parse_config(second).socket == second['socket']
 assert parse_config(second).restart_unit is None
 assert parse_config(second).approval_policy == 'on-request'
+assert parse_config(second).sandbox == 'workspace-write'
+admin = dict(first, approval_policy='never', sandbox='danger-full-access', assistant_user='helper')
+assert parse_config(admin).assistant_user == 'helper'
+assert parse_config(admin).sandbox == 'danger-full-access'
 assert parse_config(dict(first, approval_policy='never')).approval_policy == 'never'
 assert parse_config(dict(first, restart_unit='example@other.service')).restart_unit == 'example@other.service'
 
@@ -32,7 +36,11 @@ def rejects(action):
         return
     raise AssertionError('unsafe configuration accepted')
 
-for invalid in [dict(first, socket='relative.sock'), dict(first, workspace='/srv/../srv/sample'),
+for invalid in [dict(first, sandbox='danger-full-access'), dict(first, sandbox='invalid'),
+                dict(first, assistant_user='helper'), dict(admin, assistant_user='root'),
+                dict(admin, assistant_user='--system'), dict(admin, assistant_user='a/b'),
+                dict(admin, approval_policy='on-request'), dict(admin, assistant_user=None),
+                dict(first, socket='relative.sock'), dict(first, workspace='/srv/../srv/sample'),
                 dict(first, telegram_inbox='/'), dict(first, restart_unit='--all.service'),
                 dict(first, restart_unit='*.service'), dict(first, restart_unit='x.service other.service'),
                 dict(first, token='irrelevant'), dict(first, approval_policy='unknown'),
@@ -58,6 +66,43 @@ with TemporaryDirectory() as root:
     rejects(lambda: load_config(link))
 `, scripts])
   expect(check.exitCode, check.stderr.toString()).toBe(0)
+})
+
+test('repair commands target the paired user service, without running assistant code as root', () => {
+  const result = Bun.spawnSync(['/usr/bin/python3', '-Es', '-c', `
+import runpy, sys
+from types import SimpleNamespace
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+control = runpy.run_path(sys.argv[1] + '/assistant-control.py')['control']
+config = SimpleNamespace(sandbox='danger-full-access', assistant_user='helper')
+target = SimpleNamespace(pw_uid=1001, pw_gid=1002, pw_name='helper')
+with patch('pwd.getpwnam', return_value=target), patch('subprocess.run') as run:
+    run.return_value.returncode = 0
+    for action in ('status', 'start', 'restart'):
+        assert control(config, action) == 0
+        args, kwargs = run.call_args
+        assert args[0][:2] == ['/usr/bin/systemctl', '--user']
+        assert args[0][-1] == 'krotov-telegram.service'
+        assert kwargs['user'] == 1001 and kwargs['group'] == 1002 and kwargs['extra_groups'] == []
+        assert kwargs['env']['XDG_RUNTIME_DIR'] == '/run/user/1001'
+        assert 'TELEGRAM_BOT_TOKEN' not in kwargs['env']
+    run.reset_mock()
+    for invalid in ('stop', 'restart other.service', '--system'):
+        try:
+            control(config, invalid)
+            raise AssertionError('unsafe operation')
+        except ValueError:
+            pass
+    target.pw_uid = 0
+    try:
+        control(config, 'restart')
+        raise AssertionError('refuse uid 0')
+    except ValueError:
+        pass
+    run.assert_not_called()
+`, scripts])
+  expect(result.exitCode, result.stderr.toString()).toBe(0)
 })
 
 test('health monitoring probes the configured socket and restarts only the opted-in unit', () => {

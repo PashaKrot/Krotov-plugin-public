@@ -1,45 +1,81 @@
 # Локальное реле Codex App Server
 
-Стандартная установка запускает Codex от пользователя Telegram-моста. Реле подключает мост к отдельному Codex App Server, запущенному администратором под `root` на том же Linux-сервере. Используйте приватный Unix-сокет для одного моста и доверенного пользователя службы. App Server должен видеть тот же `/run`, что и реле.
+## Администратор для пары ботов
 
-## Установка
+Сначала установите помощника с `--profile assistant` и проверьте его в Telegram. Запишите логин Linux помощника. Для администратора нужны второй бот, другой пользователь моста, отдельный клон и явное согласие владельца на полный доступ к серверу. Оба Telegram-моста запускаются от обычных пользователей. Только исполнитель администратора работает от root.
 
-1. Выполните команды из корня репозитория. Храните установленные скрипты в каталоге, который может изменять только `root`.
+**Риск.** Любой, кто получит управление учётной записью моста администратора или его личкой, потенциально может выполнять команды от root. Защитите Telegram, ограничьте права на домашние папки обоих пользователей и сохраните независимый вход по SSH. Помощник не должен иметь доступа к сокету, профилю, рабочей папке, токену или правам sudo администратора.
 
-   ```bash
-   sudo apt install -y python3 python3-websockets
-   sudo install -d -o root -g root -m 0755 /usr/libexec/krotov-plugin
-   sudo install -o root -g root -m 0755 plugin/scripts/codex-root-relay.py plugin/scripts/codex-root-health.py /usr/libexec/krotov-plugin/
-   sudo install -o root -g root -m 0644 plugin/scripts/root_backend.py /usr/libexec/krotov-plugin/
-   sudo install -d -o root -g root -m 0755 /etc/krotov-plugin
-   sudo test -e /etc/krotov-plugin/root-backend.json || sudo install -o root -g root -m 0600 examples/root-backend.json.example /etc/krotov-plugin/root-backend.json
-   sudoedit /etc/krotov-plugin/root-backend.json
-   ```
+### 1. Подготовьте исполнителя
 
-2. Укажите абсолютные пути своей установки. `socket` указывает на Unix-сокет вашего Codex App Server. `workspace` совпадает с `TELEGRAM_WORKSPACE_ROOT`. `telegram_inbox` совпадает с `inbox` внутри `TELEGRAM_STATE_DIR`. Для путей используйте результат `realpath`. Каталог сокета должен быть закрыт от записи пользователя моста. В `restart_unit` оставьте `null` или укажите точное имя одной службы systemd, если реле должно иметь право её перезапустить.
+Административные команды выполняйте из отдельной доверенной сессии. Используйте проверенную копию исходников, недоступную для записи обоим ботам. Установите Codex CLI для сервера в каталог, который может менять только root. В шаблоне службы указан `/usr/local/bin/codex`. Проверьте путь к исполняемому файлу, его зависимости и все родительские каталоги. Если путь отличается, замените его в локальном юните и в команде входа. Убедитесь через `codex app-server --help`, что версия поддерживает `--listen unix://PATH`.
 
-3. Через `visudo` разрешите пользователю моста запуск только установленного реле без аргументов. Замените `BRIDGE_USER` на имя этого пользователя.
+Далее приведены команды для новой установки из корня репозитория. При совпадении имён с существующей службой или конфигурацией остановитесь и проверьте, кому они принадлежат. Не заменяйте действующее реле или существующие настройки.
 
-   ```sudoers
-   BRIDGE_USER ALL=(root) NOPASSWD: /usr/libexec/krotov-plugin/codex-root-relay.py ""
-   ```
+```bash
+sudo apt install -y python3 python3-websockets sudo
+sudo install -d -o root -g root -m 0700 /var/lib/krotov-admin-codex /var/lib/krotov-admin-codex/.codex
+sudo env HOME=/var/lib/krotov-admin-codex CODEX_HOME=/var/lib/krotov-admin-codex/.codex /usr/local/bin/codex login --device-auth
+sudo install -o root -g root -m 0644 examples/krotov-admin-codex.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now krotov-admin-codex.service
+sudo systemctl is-active krotov-admin-codex.service
+```
 
-4. Добавьте строки в свои локальные `plugin/.env`, затем выполните `bun run doctor` из `plugin/` от пользователя моста. После успешной проверки перезапустите Telegram-мост и отправьте ему обычное сообщение.
+[Шаблон службы](../../examples/krotov-admin-codex.service) создаёт закрытый каталог для Unix-сокета. Не публикуйте его в сети. Вход в ChatGPT завершает владелец. Не копируйте файлы авторизации помощника. Для локальных дополнительных проверок моста его собственный пользователь также должен иметь доступ к Codex CLI.
 
-   ```dotenv
-   KROT_CODEX_APPROVALS=1
-   KROT_CODEX_PROXY=/usr/libexec/krotov-plugin/codex-root-relay.py
-   ```
+### 2. Свяжите администратора с помощником
+
+```bash
+sudo install -d -o root -g root -m 0755 /usr/libexec/krotov-plugin /etc/krotov-plugin
+sudo install -o root -g root -m 0755 plugin/scripts/codex-root-relay.py plugin/scripts/codex-root-health.py plugin/scripts/assistant-control.py /usr/libexec/krotov-plugin/
+sudo install -o root -g root -m 0644 plugin/scripts/root_backend.py /usr/libexec/krotov-plugin/
+sudo test -e /etc/krotov-plugin/root-backend.json || sudo install -o root -g root -m 0600 /dev/null /etc/krotov-plugin/root-backend.json
+sudoedit /etc/krotov-plugin/root-backend.json
+```
+
+Заполните новый файл. Замените три значения в угловых скобках до сохранения. Для `workspace` укажите абсолютный путь к рабочей папке **администратора**. Для `telegram_inbox` нужен путь к `inbox` в каталоге состояния **администратора**. При стандартных путях выполните `realpath -m "$HOME/krotov-workspace" "$HOME/.local/state/krotov-plugin/inbox"` под пользователем моста администратора. В `assistant_user` укажите логин Linux **помощника**, под которым работает его пользовательская служба.
+
+```json
+{
+  "socket": "/run/krotov-admin-codex/app-server.sock",
+  "workspace": "<ADMIN_WORKSPACE>",
+  "telegram_inbox": "<ADMIN_INBOX>",
+  "restart_unit": null,
+  "approval_policy": "never",
+  "sandbox": "danger-full-access",
+  "assistant_user": "<ASSISTANT_LOGIN>"
+}
+```
+
+Эта конфигурация разрешает исполнителю полноценное администрирование сервера. Поле `assistant_user` задаёт цель утилиты восстановления. Оно не ограничивает остальные полномочия root. Сохраните файл с владельцем root и правами `0600`. Убедитесь, что `sudo /usr/libexec/krotov-plugin/codex-root-health.py --probe` сообщает о доступности сервера.
+
+Через `sudo visudo -f /etc/sudoers.d/krotov-admin-relay` разрешите **только пользователю моста администратора** запуск установленного реле без аргументов. Подставьте его логин вместо `ADMIN_BRIDGE_USER`. Помощнику не выдавайте это правило.
+
+```sudoers
+ADMIN_BRIDGE_USER ALL=(root) NOPASSWD: /usr/libexec/krotov-plugin/codex-root-relay.py ""
+```
+
+Проверьте синтаксис через `sudo visudo -c`. Реле сверяет настройки с закрытым файлом и проверяет UID исполнителя на Unix-сокете. Одного изменения `.env` для получения роли недостаточно.
+
+### 3. Установите второй мост
+
+Вернитесь в сеанс пользователя моста администратора и продолжите [связывание с Telegram](../../INSTALL-WITH-AGENT.md#2-свяжи-личку-telegram) с `--profile admin`. В интерактивном режиме из корня его копии выполните `./install.sh --profile admin --start`. Установщик добавит [правила диагностики](../../examples/ADMIN.md) в новый профиль. Существующий профиль сохраняется, при необходимости перенесите в него правила отдельно.
+
+Если doctor отклонил конфигурацию, устраните причину и повторите `./install.sh --start` без флага профиля при наличии готового `plugin/.env`. Не запускайте локальную копию вместо реле, чтобы обойти ошибку проверки.
+
+## Проверка восстановления
+
+1. Убедитесь, что оба бота ответили владельцу. Попросите администратора выполнить `id -u` и `/usr/libexec/krotov-plugin/assistant-control.py status`. Ожидается UID 0 и `ActiveState=active`. Сверьте `MainPID` с `systemctl --user show krotov-telegram.service -p MainPID` от пользователя помощника. У помощника `id -u` должен вернуть ненулевой UID.
+2. Когда новый помощник свободен, в рамках согласованной проверки попросите администратора выполнить `/usr/libexec/krotov-plugin/assistant-control.py restart`, затем ещё раз `status`. Проверьте смену PID и активное состояние. Для запуска остановленной службы есть действие `start`. Утилита всегда обращается к пользовательской службе `krotov-telegram.service`, предварительно переключая команду systemd на пользователя помощника.
+3. Проверьте обычный ответ помощника в личке после перезапуска. При отказе проверьте `loginctl show-user` для помощника, его пользовательский systemd и `bun run doctor` из его каталога `plugin/` **от его пользователя**. Не запускайте от root программы из домашней папки помощника. Для исправления конфигурации сначала сохраните резервную копию с исходными правами и не выводите секреты.
+4. Это восстановление по поручению владельца. Отдельный таймер ниже следит за сокетом самого App Server. Он не следит за ответами второго бота. Если администратор недоступен, используйте независимый вход по SSH.
+
+## Совместимость с предыдущими установками
+
+[Прежний шаблон](../../examples/root-backend.json.example) продолжает работать с `workspace-write`. Одно поле `approval_policy=never` отключает запросы, сохраняя песочницу. Отсутствие `sandbox` сохраняет прежний режим. Для действующих установок не включайте права root при обычном обновлении. Обновляйте реле и мост согласованно.
 
 Фото проходят через временные копии в закрытом каталоге реле. Допускается до 20 МиБ на файл, до 128 файлов и до 128 МиБ на одно соединение с App Server. Копии удаляются при закрытии соединения.
-
-## Режим без карточек
-
-Для выделенного реле задайте `"approval_policy": "never"` в его локальном JSON и `KROT_CODEX_PROXY_APPROVAL_POLICY=never` в `plugin/.env`. Мост использует этот явный выбор вместо `KROT_CODEX_APPROVALS` и `KROT_CODEX_APPROVAL_MODE`. Значение реле по умолчанию — `"on-request"`.
-
-Обновите скрипты реле и мост вместе, затем перезапустите мост. Штатный `./update.sh` читает и сохраняет `plugin/.env`. При собственной схеме обновления можно задать переменную в окружении службы. Песочница встроенного реле остаётся `workspace-write`. Если отдельный хук Codex сам требует согласования, настройте его отдельно для этого App Server.
-
-При обновлении с версии без выбора уровня рассуждений сначала установите актуальный `codex-root-relay.py` из репозитория по пути действующего реле. Затем перезапустите Telegram-мост с новой версией плагина.
 
 ## Проверка и мониторинг
 

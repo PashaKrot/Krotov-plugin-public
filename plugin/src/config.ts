@@ -632,8 +632,11 @@ export function resolveCodexApprovalSettings(env: RuntimeEnv) {
     throw new Error('Для реле Codex включите KROT_CODEX_APPROVALS=1 или выберите KROT_CODEX_PROXY_APPROVAL_POLICY=never.')
   }
   const sandbox = env.KROT_CODEX_SANDBOX ?? 'workspace-write'
-  if (sandbox === 'danger-full-access' && (proxy || env.KROT_CODEX_APPROVALS !== '0')) {
-    throw new Error('Без песочницы можно запускать только локальный Codex с явным KROT_CODEX_APPROVALS=0.')
+  if (sandbox === 'danger-full-access' && (env.KROT_CODEX_APPROVALS !== '0' || (proxy && !unattended))) {
+    throw new Error('Без песочницы нужны KROT_CODEX_APPROVALS=0 и для реле явное согласование режима never с администратором.')
+  }
+  if (proxy && sandbox === 'danger-full-access' && env.TELEGRAM_WEBHOOK_PORT !== undefined) {
+    throw new Error('Профиль администратора принимает задачи только из лички владельца. Отключите внешний вебхук.')
   }
   return { proxy, approvalsEnabled, riskyApprovals, unattended, sandbox }
 }

@@ -1,5 +1,5 @@
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
-import { isAbsolute, relative, sep } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { loadConfig, resolveCodexApprovalSettings, RuntimeEnvSchema } from '../src/config.js'
 import { CodexRpc, object } from '../src/codex/rpc.js'
 
@@ -33,6 +33,12 @@ export async function probeProxy(workspace: string, env: NodeJS.ProcessEnv, comm
   try {
     await rpc.initialize()
     const login = await rpc.request('account/read', { refreshToken: false })
+    if (env.KROT_CODEX_SANDBOX === 'danger-full-access') {
+      const state = env.TELEGRAM_STATE_DIR
+      if (!state || (await rpc.request('krot/admin/check', { cwd: workspace, inbox: join(realpathSync(state), 'inbox') })).ready !== true) {
+        return { status: 'error', message: 'Реле не подтвердило роль администратора. Проверьте конфигурацию root, рабочую папку и inbox.' }
+      }
+    }
     return object(login.account).type === 'chatgpt'
       ? { status: 'ok', message: 'Прокси подключается к App Server. На сервере выполнен вход через ChatGPT.' }
       : { status: 'error', message: 'Прокси подключается, но в App Server нужен вход через ChatGPT.' }
@@ -98,7 +104,9 @@ export async function runDoctor(
   if (parsed.success) {
     try {
       const { riskyApprovals, unattended, sandbox } = resolveCodexApprovalSettings(parsed.data)
-      if (sandbox === 'danger-full-access') checks.push({ status: 'warning', message: 'Локальный Codex работает с правами пользователя службы без песочницы и карточек команд.' })
+      if (sandbox === 'danger-full-access') checks.push({ status: 'warning', message: unattended
+        ? 'Администратор запрашивает выполнение от root без песочницы и карточек. Проверьте отдельный доступ к службе помощника.'
+        : 'Локальный Codex работает с правами пользователя службы без песочницы и карточек команд.' })
       if (riskyApprovals) checks.push({ status: 'ok', message: 'Включён режим карточек для рискованных команд.' })
       if (unattended) checks.push({ status: 'ok', message: 'Мост настроен на подключение к реле без карточек.' })
       if (parsed.data.KROT_CODEX_REVIEW_SOCKET) {
@@ -120,6 +128,9 @@ export async function runDoctor(
   if (parsed.success) {
     try {
       config = loadConfig(env)
+      if (parsed.data.KROT_CODEX_PROXY && parsed.data.KROT_CODEX_SANDBOX === 'danger-full-access' && config.guest_mode?.enabled) {
+        checks.push({ status: 'error', message: 'Для администратора отключите гостевой режим.' })
+      }
     } catch {
       checks.push({ status: 'error', message: 'Проверьте JSON и права чтения для TELEGRAM_CONFIG_FILE или config.json в папке состояния.' })
     }

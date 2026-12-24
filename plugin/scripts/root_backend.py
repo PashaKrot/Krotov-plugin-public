@@ -21,6 +21,8 @@ class RootBackend:
     telegram_inbox: str
     restart_unit: str | None
     approval_policy: str
+    sandbox: str
+    assistant_user: str | None
 
 
 def configured_path(value):
@@ -33,7 +35,8 @@ def configured_path(value):
 
 def parse_config(data):
     paths = {'socket', 'workspace', 'telegram_inbox'}
-    if not isinstance(data, dict) or not paths <= data.keys() <= paths | {'restart_unit', 'approval_policy'}:
+    if not isinstance(data, dict) or not paths <= data.keys() <= paths | {
+            'restart_unit', 'approval_policy', 'sandbox', 'assistant_user'}:
         raise ValueError('Invalid backend configuration fields')
     socket = configured_path(data['socket'])
     workspace = configured_path(data['workspace'])
@@ -46,7 +49,15 @@ def parse_config(data):
     approval = data.get('approval_policy', 'on-request')
     if approval not in ('on-request', 'never'):
         raise ValueError('Expected on-request or never for approval_policy')
-    return RootBackend(socket, workspace, inbox, unit, approval)
+    sandbox = data.get('sandbox', 'workspace-write')
+    assistant = data.get('assistant_user')
+    if sandbox == 'danger-full-access':
+        if (approval != 'never' or not isinstance(assistant, str) or assistant == 'root'
+                or not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', assistant)):
+            raise ValueError('Admin mode requires never and a dedicated assistant account')
+    elif sandbox != 'workspace-write' or assistant is not None:
+        raise ValueError('Unexpected backend role')
+    return RootBackend(socket, workspace, inbox, unit, approval, sandbox, assistant)
 
 
 def unique_fields(pairs):

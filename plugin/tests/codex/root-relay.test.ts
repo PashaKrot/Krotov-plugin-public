@@ -12,6 +12,7 @@ config = SimpleNamespace(
     telegram_inbox='/srv/test-bot/inbox',
     restart_unit=None,
     approval_policy='on-request',
+    sandbox='workspace-write',
 )
 `
 
@@ -36,6 +37,27 @@ with patch.object(sys, 'argv', [script]), patch.dict(sys.modules, {'root_backend
 `, relay], { stderr: 'pipe' })
   expect(check.stderr.toString()).toBe('')
   expect(check.exitCode).toBe(0)
+})
+
+test('the admin relay verifies Unix peer credentials and keeps the assistant off the privileged connection', () => {
+  const result = Bun.spawnSync(['python3', '-B', '-c', `
+import os, pwd, runpy, struct, sys
+from unittest.mock import patch
+${localConfig}
+check = runpy.run_path(sys.argv[1])['check_admin_peer']
+config.sandbox = 'danger-full-access'
+config.assistant_user = 'helper'
+for peer, caller, expected in [(0,'1002',True), (1003,'1002',False), (0,'1001',False)]:
+    sock = SimpleNamespace(getsockopt=lambda *a:struct.pack('3i', 1, peer, 0))
+    server = SimpleNamespace(transport=SimpleNamespace(get_extra_info=lambda key:sock))
+    with patch('os.geteuid',return_value=0), patch('pwd.getpwnam',return_value=SimpleNamespace(pw_uid=1001)), patch.dict(os.environ, SUDO_UID=caller):
+        try:
+            check(server,config)
+            assert expected
+        except PermissionError:
+            assert not expected
+`, relay])
+  expect(result.exitCode, result.stderr.toString()).toBe(0)
 })
 
 test('root relay shuts down cleanly on the bridge stop signal', () => {
@@ -98,6 +120,13 @@ assert allowed_request({'method': 'thread/resume', 'params': dict(resume, exclud
 assert not allowed_request({'method': 'thread/start', 'params': params}, opened, config)
 assert not allowed_request({'method': 'thread/start', 'params': dict(
     params, approvalPolicy='never', sandbox='danger-full-access')}, opened, config)
+config.sandbox = 'danger-full-access'
+for method, extra in [('thread/start',{}), ('thread/resume',{'threadId':'thread','excludeTurns':True}),
+                      ('thread/fork',{'threadId':'thread','excludeTurns':True})]:
+    request = dict(cwd=config.workspace, approvalPolicy='never', sandbox='danger-full-access', **extra)
+    assert allowed_request({'method':method,'params':request}, opened, config)
+    assert not allowed_request({'method':method,'params':dict(request,sandbox='workspace-write')}, opened, config)
+    assert not allowed_request({'method':method,'params':dict(request,cwd='/elsewhere')}, opened, config)
 
 call = {
     'threadId': 'thread', 'turnId': 'turn', 'callId': 'call', 'namespace': None,
@@ -343,6 +372,10 @@ async def check():
         spawn = stack.enter_context(patch.object(asyncio, 'create_subprocess_exec'))
         task = asyncio.create_task(source['relay'](config))
         try:
+            probe = {'id':19, 'method':'krot/admin/check', 'params':{'cwd':config.workspace, 'inbox':config.telegram_inbox}}
+            client(probe)
+            assert (await take(to_client))['result']['ready'] is False
+            assert socket.to_server.empty()
             client({'id':20, 'method':'krot/background/stop', 'params':{}})
             assert await take(to_client) == {'id':20, 'result':{'scheduled':False}}
             spawn.assert_not_called()

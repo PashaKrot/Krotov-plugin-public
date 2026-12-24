@@ -108,6 +108,9 @@ async function main(): Promise<void> {
   const env = RuntimeEnvSchema.parse(process.env)
   const config = loadConfig(process.env)
   const { proxy, approvalsEnabled, riskyApprovals, sandbox } = resolveCodexApprovalSettings(env)
+  if (proxy && sandbox === 'danger-full-access' && config.guest_mode?.enabled) {
+    throw new Error('The pilot requires a private admin chat with guest mode disabled')
+  }
   const taskReview = env.KROT_CODEX_TASK_REVIEW !== '0'
   const agentName = codexAgentName(process.env.KROT_CODEX_AGENT_NAME, config.memory.agent_label)
   const agentTitle = agentName === 'Codex' ? agentName : agentName + ' · Codex'

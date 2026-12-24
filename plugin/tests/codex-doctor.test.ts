@@ -7,7 +7,7 @@ import { getStatePaths, loadConfig, resolveCodexApprovalSettings, RuntimeEnvSche
 
 const token = '100001:fake-token-with-enough-characters'
 
-test('only explicit local opt-in can change the owner sandbox, never a relay or a card setting', () => {
+test('explicit admin mode requires a relay, never policy and disabled approvals together', () => {
   const plain = { TELEGRAM_BOT_TOKEN: token }
   const profile = { ...plain, KROT_CODEX_SANDBOX: 'danger-full-access', KROT_CODEX_APPROVALS: '0' }
   const resolve = (env: NodeJS.ProcessEnv) => resolveCodexApprovalSettings(RuntimeEnvSchema.parse(env))
@@ -19,6 +19,11 @@ test('only explicit local opt-in can change the owner sandbox, never a relay or 
   expect(checkDoctorConfig({ ...profile, KROT_CODEX_APPROVALS: undefined })).toBe(1)
   expect(checkDoctorConfig({ ...profile, KROT_CODEX_APPROVALS: '1' })).toBe(1)
   expect(checkDoctorConfig({ ...profile, KROT_CODEX_PROXY: '/usr/libexec/example-relay',
+    KROT_CODEX_PROXY_APPROVAL_POLICY: 'never' })).toBe(0)
+  expect(checkDoctorConfig({ ...profile, KROT_CODEX_PROXY: '/usr/libexec/example-relay' })).toBe(1)
+  expect(checkDoctorConfig({ ...profile, KROT_CODEX_APPROVALS: '1', KROT_CODEX_PROXY: '/usr/libexec/example-relay',
+    KROT_CODEX_PROXY_APPROVAL_POLICY: 'never' })).toBe(1)
+  expect(checkDoctorConfig({ ...profile, TELEGRAM_WEBHOOK_PORT: '8080', KROT_CODEX_PROXY: '/usr/libexec/example-relay',
     KROT_CODEX_PROXY_APPROVAL_POLICY: 'never' })).toBe(1)
   expect(resolve({ ...plain, KROT_CODEX_PROXY: '/usr/libexec/example-relay',
     KROT_CODEX_PROXY_APPROVAL_POLICY: 'never' }).sandbox).toBe('workspace-write')
@@ -65,6 +70,9 @@ test('doctor verifies ChatGPT login through the configured App Server connection
   const command = [process.execPath, join(import.meta.dir, 'codex', 'fake-app-server.ts')] as const
   expect((await probeProxy(import.meta.dir, process.env, [...command, 'chatgpt'])).status).toBe('ok')
   expect((await probeProxy(import.meta.dir, process.env, [...command, 'apiKey'])).status).toBe('error')
+  const admin = { ...process.env, TELEGRAM_STATE_DIR: import.meta.dir, KROT_CODEX_SANDBOX: 'danger-full-access' }
+  expect((await probeProxy(import.meta.dir, admin, [...command, 'chatgpt'])).status).toBe('error')
+  expect((await probeProxy(import.meta.dir, admin, [...command, 'chatgpt', 'admin'])).status).toBe('ok')
 })
 
 async function checkInstallation(options: { botId?: number; webhook?: string; omitOwner?: boolean; networkError?: boolean } = {}) {

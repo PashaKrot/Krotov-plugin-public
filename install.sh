@@ -20,7 +20,7 @@ usage() {
 Использование
   ./install.sh --suggest-user --agent-name NAME
   ./install.sh [--start] [--service-user LOGIN] [--agent-name NAME] [--workspace PATH] [--state-dir PATH]
-               [--approval-mode standard|risky]
+               [--profile assistant|admin]
   ./install.sh --non-interactive --token-file PATH [--owner-id ID | --pair-code CODE] [--start]
   ./install.sh --dry-run
 
@@ -30,8 +30,9 @@ usage() {
 При повторном запуске используется сохранённый plugin/.env.
 --suggest-user выводит свободный логин Linux из имени агента без установки и создания пользователя.
 --service-user проверяет, что вход выполнен под выбранным обычным пользователем Linux.
---approval-mode risky пропускает обычную диагностику и оставляет карточки для действий с риском.
---approval-mode standard возвращает обычную обработку подтверждений Codex.
+--profile assistant для выделенного пользователя без sudo. Все его права без песочницы и карточек.
+--profile admin для отдельного бота с заранее подготовленным root-реле. Полный доступ к серверу.
+Без профиля новая установка сохраняет песочницу и работает без карточек команд.
 --start включает пользовательскую службу и автозапуск. Нужен вход в Codex через ChatGPT.
 HELP
 }
@@ -86,9 +87,10 @@ non_interactive=0
 token_file=''
 pair_code=''
 approval_mode=''
+profile=''
 while (( $# )); do
   case $1 in
-    --owner-id|--token-file|--workspace|--state-dir|--agent-name|--service-user|--pair-code|--approval-mode)
+    --owner-id|--token-file|--workspace|--state-dir|--agent-name|--service-user|--pair-code|--approval-mode|--profile)
       (( $# >= 2 )) && [[ -n $2 && $2 != --* ]] || setup_fail 'После параметра нужно указать значение.'
       case $1 in
         --owner-id) owner=$2 ;;
@@ -98,6 +100,10 @@ while (( $# )); do
         --agent-name) agent_name=$2 ;;
         --service-user) service_user=$2 ;;
         --pair-code) pair_code=$2 ;;
+        --profile)
+          [[ -z $profile && ( $2 == assistant || $2 == admin ) ]] ||
+            setup_fail 'Для одного бота укажи ровно один профиль assistant или admin.'
+          profile=$2 ;;
         --approval-mode)
           case $2 in
             standard|risky) approval_mode=$2 ;;
@@ -125,10 +131,29 @@ if [[ -n $service_user ]]; then
     setup_fail 'Для установки войди под выбранным обычным пользователем Linux и повтори запуск из его копии репозитория. Установщик не создаёт и не переключает пользователей.'
 fi
 
+if [[ -n $approval_mode && ( -n $profile || ! -f $setup_repo/plugin/.env ) ]]; then
+  setup_fail 'Смена режима карточек доступна только отдельно для ранее установленного моста.'
+fi
+if [[ $profile == assistant ]]; then
+  memberships=$(id -Gn) || setup_fail 'Не удалось проверить группы пользователя помощника.'
+  case " $memberships " in
+    *" root "*|*" sudo "*|*" wheel "*|*" docker "*|*" lxd "*|*" incus-admin "*)
+      setup_fail 'Для помощника нужен отдельный пользователь без sudo и административных групп.' ;;
+  esac
+fi
+
 if (( dry_run )); then
   printf 'Текущий пользователь Linux: %s\n' "$current_user"
   printf '%s\n' 'План: проверить зависимости и вход Codex, связать личку, установить зависимости проекта, запустить doctor и подготовить службу.'
-  if [[ -n $approval_mode ]]; then printf 'Режим подтверждений: %s\n' "$approval_mode"; fi
+  if [[ -e $setup_repo/plugin/.env ]]; then
+    printf '%s\n' 'Используется сохранённый профиль.'
+  elif [[ $profile == admin ]]; then
+    printf '%s\n' 'Администратор. Требуется отдельное реле с явным разрешением root без песочницы и карточек.'
+  elif [[ $profile == assistant ]]; then
+    printf '%s\n' 'Помощник. Все права выделенного пользователя без песочницы и карточек.'
+  else
+    printf '%s\n' 'Без профиля. Песочница workspace-write, без карточек команд.'
+  fi
   if (( start )); then printf '%s\n' 'После успешного doctor служба будет включена.'; fi
   exit 0
 fi
@@ -167,8 +192,14 @@ trap cleanup EXIT
 if [[ -e $env_file || -L $env_file ]]; then
   unset setup_token
   setup_private_file "$env_file"
+  if [[ -n $profile ]]; then
+    setup_fail 'Профиль задаётся только для новой установки. Для сохранения текущих прав повтори без --profile.'
+  fi
   printf '%s\n' 'Использую существующий plugin/.env.'
   if [[ -n $approval_mode ]]; then
+    if grep -Eq '^[[:space:]]*(export[[:space:]]+)?KROT_CODEX_(SANDBOX|PROXY_APPROVAL_POLICY)[[:space:]]*=.*(danger-full-access|never)' "$env_file"; then
+      setup_fail 'Нельзя включить карточки в этом профиле. Сначала проверь ограничения в plugin/docs/access.md.'
+    fi
     tmp_env=$(mktemp "$plugin_dir/.env.XXXXXXXX")
     awk '!/^[[:space:]]*(export[[:space:]]+)?KROT_CODEX_(APPROVAL_MODE|APPROVALS)[[:space:]]*=/' \
       "$env_file" > "$tmp_env"
@@ -242,8 +273,15 @@ else
     printf 'TELEGRAM_ALLOWED_USER_IDS=%s\nTELEGRAM_ALLOWED_CHAT_IDS=%s\n' "$owner" "$owner"
     printf 'TELEGRAM_STATE_DIR="%s"\nTELEGRAM_WORKSPACE_ROOT="%s"\n' "$state" "$workspace"
     printf 'KROT_CODEX_AGENT_NAME="%s"\n' "$agent_name"
-    printf '%s\n' 'KROT_CODEX_APPROVALS=1'
-    if [[ -n $approval_mode ]]; then printf 'KROT_CODEX_APPROVAL_MODE=%s\n' "$approval_mode"; fi
+    printf '%s\n' 'KROT_CODEX_APPROVALS=0'
+    if [[ -n $profile ]]; then
+      printf '%s\n' 'KROT_CODEX_SANDBOX=danger-full-access'
+    else
+      printf '%s\n' 'KROT_CODEX_SANDBOX=workspace-write'
+    fi
+    if [[ $profile == admin ]]; then
+      printf '%s\n' 'KROT_CODEX_PROXY=/usr/libexec/krotov-plugin/codex-root-relay.py' 'KROT_CODEX_PROXY_APPROVAL_POLICY=never'
+    fi
   } > "$tmp_env"
   unset setup_token
   profile_file=$workspace/AGENTS.md
@@ -252,6 +290,10 @@ else
       setup_fail 'Не удалось прочитать examples/AGENTS.md. Проверь полноту клона.'
     tmp_profile=$(mktemp "$workspace/.AGENTS.XXXXXXXX")
     printf '%s\n' "${profile_template//\{\{AGENT_NAME\}\}/"$agent_name"}" > "$tmp_profile"
+    if [[ $profile == admin ]]; then
+      printf '\n' >> "$tmp_profile"
+      cat "$setup_repo/examples/ADMIN.md" >> "$tmp_profile"
+    fi
     if ! ln -T -- "$tmp_profile" "$profile_file"; then
       [[ -e $profile_file || -L $profile_file ]] || setup_fail 'Не удалось сохранить AGENTS.md в рабочей папке.'
     fi

@@ -3,7 +3,7 @@
 For a first installation on Ubuntu or Debian, follow the [step-by-step guide](quickstart.md).
 Once configured, run `bun run doctor` from `plugin/` as the bridge user before starting polling.
 The [user service example](../../examples/krotov-telegram.service) covers the standard single-user install.
-Use the agent's existing name or ask for it once. Derive a new Linux login on the target host with `./install.sh --suggest-user --agent-name "Luna"`. The administrator creates the account. Keep any existing account dedicated to this bot. After signing in to Codex as the service user, pass the original name to `./install.sh --agent-name "Luna" --start` to populate the profile. The installer does not ask for a separate login.
+Use the agent's existing name or ask for it once. Derive a new Linux login on the target host with `./install.sh --suggest-user --agent-name "Luna"`. The administrator creates the account. Keep any existing account dedicated to this bot. After signing in to Codex as the service user, pass the original name to `./install.sh --profile assistant --agent-name "Luna" --start` to populate the profile. The installer does not ask for a separate login.
 See [learning from conversations](learning.md) to enable the optional background review and `/memory` commands.
 See [Claude migration compatibility](claude-compatibility.md) for YAML permission policies, prompt commands and side questions.
 
@@ -16,17 +16,8 @@ The Telegram bridge runs as a dedicated non-root service user and serves one own
 - Set both `TELEGRAM_ALLOWED_USER_IDS` and `TELEGRAM_ALLOWED_CHAT_IDS` to the owner’s numeric Telegram ID.
 - Set `TELEGRAM_STATE_DIR` to an absolute, private directory dedicated to the pilot and outside the workspace. Set `TELEGRAM_WORKSPACE_ROOT` to an absolute path to the sandbox workspace. Put test agent instructions in `AGENTS.md` there.
 - Set `KROT_CODEX_MODEL` if you want to override the default model in Codex.
-- Set `KROT_CODEX_APPROVALS=1` for one-time Telegram approvals. Codex uses
-  `on-request` with its workspace sandbox. The owner sees the exact command or
-  file diff. Set `permission_gate.timeout_ms` in the Telegram config to change
-  the two-minute timeout.
-  The first request creates `logs/permission-gate.jsonl` in the private Telegram
-  state directory. It records when each card was requested and how it ended
-  (allowed, denied, timed out, cancelled, or delivery failed). This journal
-  does not store commands, diffs, reasons, or Telegram IDs. An abrupt process
-  exit can leave a request without a recorded outcome.
-- For an existing host-managed Codex App Server, follow the [local relay setup](root-backend.md).
-  The relay uses a root-owned configuration file and the Telegram process runs as its own non-root user.
+- We recommend a dedicated assistant account without sudo and a separate administrator bot for repair. Both named profiles run without the Codex sandbox or command approval cards. The assistant has all permissions of its own user. The administrator has full root access through an explicitly configured [private relay](root-backend.md). Keep a separate SSH recovery path. Never grant the assistant access to that relay.
+- For a fresh install without a profile, the installer keeps the workspace sandbox and disables command cards. Existing settings are preserved on update. Older installations with approval cards still support the permission log and manual approval modes.
 - Set `KROT_CODEX_AGENT_ID` to match the destination identifier used by an external service.
   The webhook default `krotov` is independent of the Linux login. The webhook also accepts a request for the local bridge with `agentId` omitted.
 - Set `GROQ_API_KEY` to enable voice transcription. Photos are sent to Codex as image input. Documents up to 20 MB are stored in the private Telegram inbox. Codex receives the local path and up to 64 KiB of content for UTF-8 text documents.

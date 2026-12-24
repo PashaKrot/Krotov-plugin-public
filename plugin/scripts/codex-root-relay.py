@@ -4,9 +4,12 @@
 import asyncio
 import json
 import os
+import pwd
 import re
 import signal
+import socket
 import stat
+import struct
 import sys
 import tempfile
 
@@ -327,7 +330,7 @@ def allowed_request(message, opened, config, approval_threads=(), observed_worke
         return (
             params.get("cwd") == config.workspace
             and params.get("approvalPolicy") == config.approval_policy
-            and params.get("sandbox") == "workspace-write"
+            and params.get("sandbox") == config.sandbox
             and ("dynamicTools" not in params or params["dynamicTools"] == [CHAT_TOOL])
             and (method == "thread/start" or
                  (isinstance(params.get("threadId"), str) and 0 < len(params["threadId"]) <= 128
@@ -412,6 +415,16 @@ def write(message):
     sys.stdout.flush()
 
 
+def check_admin_peer(server, config):
+    if config.sandbox != 'danger-full-access':
+        return
+    peer = server.transport.get_extra_info('socket')
+    _, uid, _ = struct.unpack('3i', peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i')))
+    assistant_uid = pwd.getpwnam(config.assistant_user).pw_uid
+    if uid != 0 or os.geteuid() != 0 or assistant_uid == 0 or str(assistant_uid) == os.environ.get('SUDO_UID'):
+        raise PermissionError('Expected a separate privileged App Server and admin bridge')
+
+
 async def relay(config):
     import websockets
 
@@ -426,6 +439,7 @@ async def relay(config):
         lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
     )
     async with websockets.unix_connect(config.socket, uri="ws://localhost/", max_size=MAX_MESSAGE) as server:
+        check_admin_peer(server, config)
         async def restart_backend(unit):
             await asyncio.sleep(0.7)
             child = await asyncio.create_subprocess_exec(
@@ -440,6 +454,11 @@ async def relay(config):
             while line := await reader.readline():
                 message = json.loads(line)
                 message_id = message.get("id")
+                if message.get('method') == 'krot/admin/check' and type(message_id) is int:
+                    ready = (config.sandbox == 'danger-full-access' and config.approval_policy == 'never'
+                             and message.get('params') == {'cwd': config.workspace, 'inbox': config.telegram_inbox})
+                    write({'id': message_id, 'result': {'ready': ready}})
+                    continue
                 if message.get("method") == "krot/background/stop":
                     if message.get("params") == {} and type(message.get("id")) is int:
                         unit = config.restart_unit
