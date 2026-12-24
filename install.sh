@@ -18,7 +18,8 @@ setup_clear_bridge_env
 usage() {
   cat <<'HELP'
 Использование
-  ./install.sh [--start] [--agent-name NAME] [--workspace PATH] [--state-dir PATH]
+  ./install.sh --suggest-user --agent-name NAME
+  ./install.sh [--start] [--service-user LOGIN] [--agent-name NAME] [--workspace PATH] [--state-dir PATH]
                [--approval-mode standard|risky]
   ./install.sh --non-interactive --token-file PATH [--owner-id ID | --pair-code CODE] [--start]
   ./install.sh --dry-run
@@ -27,12 +28,58 @@ usage() {
 Для автоматизации используйте приватный файл с токеном или TELEGRAM_BOT_TOKEN.
 Если ID владельца известен, передайте --owner-id или TELEGRAM_OWNER_ID.
 При повторном запуске используется сохранённый plugin/.env.
+--suggest-user предлагает свободный логин Linux по имени агента и завершает работу без установки.
+--service-user проверяет, что вход выполнен под выбранным обычным пользователем Linux.
 --approval-mode risky пропускает обычную диагностику и оставляет карточки для действий с риском.
 --approval-mode standard возвращает обычную обработку подтверждений Codex.
 --start включает пользовательскую службу и автозапуск. Нужен вход в Codex через ChatGPT.
 HELP
 }
 
+# Find a candidate only. Account creation belongs to the administrator.
+suggest_login() {
+  local LC_ALL=C.UTF-8
+  local name=$1 base='' letter alphabet=абвгдеёжзийклмнопрстуфхцчшщъыьэюя
+  local -a latin=(a b v g d e yo zh z i y k l m n o p r s t u f kh ts ch sh shch '' y '' e yu ya)
+  local i prefix suffix='' login db occupied
+  [[ -n ${name//[[:space:]]/} && ${#name} -le 64 ]] ||
+    setup_fail 'Для --suggest-user укажи --agent-name с именем от 1 до 64 символов.'
+  name=${name,,}
+  for ((i=0; i<${#name}; i++)); do
+    letter=${name:i:1}
+    case $letter in
+      [a-z0-9]) base+=$letter ;;
+      [а-яё])
+        prefix=${alphabet%%"$letter"*}
+        base+=${latin[${#prefix}]} ;;
+      *) if [[ -n $base && $base != *- ]]; then base+=-; fi ;;
+    esac
+  done
+  base=${base%-}
+  if [[ -z $base ]]; then base=agent; fi
+  if [[ $base == [0-9]* ]]; then base=agent-$base; fi
+
+  for ((i=1; i<=100; i++)); do
+    if (( i > 1 )); then suffix=-$i; fi
+    login=${base:0:32-${#suffix}}
+    login=${login%-}$suffix
+    [[ $login != root && ! -e /home/$login && ! -L /home/$login ]] || continue
+    occupied=0
+    for db in passwd group; do
+      if getent "$db" "$login" >/dev/null; then
+        occupied=1
+        break
+      elif (( $? != 2 )); then
+        setup_fail 'Не удалось проверить пользователей и группы Linux через getent.'
+      fi
+    done
+    if (( ! occupied )); then printf '%s\n' "$login"; return; fi
+  done
+  setup_fail 'Не удалось подобрать свободный логин Linux. Выбери другое имя.'
+}
+
+suggest_user=0
+service_user=''
 start=0
 dry_run=0
 non_interactive=0
@@ -41,7 +88,7 @@ pair_code=''
 approval_mode=''
 while (( $# )); do
   case $1 in
-    --owner-id|--token-file|--workspace|--state-dir|--agent-name|--pair-code|--approval-mode)
+    --owner-id|--token-file|--workspace|--state-dir|--agent-name|--service-user|--pair-code|--approval-mode)
       (( $# >= 2 )) && [[ -n $2 && $2 != --* ]] || setup_fail 'После параметра нужно указать значение.'
       case $1 in
         --owner-id) owner=$2 ;;
@@ -49,6 +96,7 @@ while (( $# )); do
         --workspace) workspace=$2 ;;
         --state-dir) state=$2 ;;
         --agent-name) agent_name=$2 ;;
+        --service-user) service_user=$2 ;;
         --pair-code) pair_code=$2 ;;
         --approval-mode)
           case $2 in
@@ -57,6 +105,7 @@ while (( $# )); do
           esac ;;
       esac
       shift 2 ;;
+    --suggest-user) suggest_user=1; shift ;;
     --start) start=1; shift ;;
     --dry-run) dry_run=1; shift ;;
     --non-interactive) non_interactive=1; shift ;;
@@ -65,7 +114,30 @@ while (( $# )); do
   esac
 done
 
+if (( suggest_user )); then
+  suggest_login "$agent_name"
+  exit 0
+fi
+
+current_user=$(id -un) || setup_fail 'Не удалось определить текущего пользователя Linux.'
+if [[ -z $service_user && ! -e $setup_repo/plugin/.env && ! -L $setup_repo/plugin/.env ]] &&
+   (( ! dry_run && ! non_interactive && EUID != 0 )) && [[ -t 0 ]]; then
+  if [[ -z $agent_name ]]; then
+    read -r -p 'Имя агента для подбора логина (Enter — взять имя из Telegram позже) ' agent_name
+  fi
+  if [[ -n $agent_name ]]; then
+    suggestion=$(suggest_login "$agent_name")
+    printf 'Для новой учётной записи Linux можно использовать %s.\n' "$suggestion"
+  fi
+  read -r -p "Логин Linux для службы (Enter — текущий $current_user) " service_user
+fi
+if [[ -n $service_user ]]; then
+  [[ $service_user != root && $service_user == "$current_user" && $EUID != 0 ]] ||
+    setup_fail 'Для установки войди под выбранным обычным пользователем Linux и повтори запуск из его копии репозитория. Установщик не создаёт и не переключает пользователей.'
+fi
+
 if (( dry_run )); then
+  printf 'Текущий пользователь Linux: %s\n' "$current_user"
   printf '%s\n' 'План: проверить зависимости и вход Codex, связать личку, установить зависимости проекта, запустить doctor и подготовить службу.'
   if [[ -n $approval_mode ]]; then printf 'Режим подтверждений: %s\n' "$approval_mode"; fi
   if (( start )); then printf '%s\n' 'После успешного doctor служба будет включена.'; fi
@@ -230,7 +302,7 @@ fi
 if (( start )); then
   systemctl --user daemon-reload ||
     setup_fail 'Открой обычное SSH-подключение под пользователем моста: нужен пользовательский systemd.'
-  loginctl enable-linger "$(id -un)" ||
+  loginctl enable-linger "$current_user" ||
     setup_fail 'Для автозапуска попроси администратора выполнить sudo loginctl enable-linger ИМЯ и повтори ./install.sh --start.'
   systemctl --user enable --now "$unit_name"
   systemctl --user is-active --quiet "$unit_name" ||

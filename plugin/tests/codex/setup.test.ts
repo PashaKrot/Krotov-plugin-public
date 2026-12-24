@@ -40,7 +40,8 @@ if [[ "$*" == *' test' && -f broken ]]; then exit 8; fi
 if [[ "$*" == *'run doctor' && -v FAIL_DOCTOR ]]; then exit 9; fi
 if [[ "$*" == --env-file* && "$1" != --env-file=* ]]; then exit 13; fi`)
   stub('codex', 'exit 0')
-  stub('curl', `input=$(cat)
+  stub('curl', `printf 'curl\\n' >> "$SETUP_CALLS"
+input=$(cat)
 [[ "$*" != *"setup_fixture_token"* ]] || exit 10
 case "$input" in
   *getMe*) printf '%s\\n' '{"ok":true,"result":{"id":123456789,"username":"setup_test_bot","first_name":"Личный помощник"}}' ;;
@@ -63,6 +64,84 @@ esac`)
 
 afterEach(() => {
   for (const dir of temporary.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+test('login suggestions use the agent name and skip occupied users and groups without installing', () => {
+  const { root, repo, env, home } = checkout()
+  writeFileSync(join(root, 'bin/getent'), `#!/bin/bash
+case "$1/$2" in
+  passwd/root|passwd/luna-fixture|group/luna-fixture-2) exit 0 ;;
+  passwd/unavailable) exit 3 ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 })
+  const suggest = (name: string) => command(repo, env, 'bash', './install.sh', '--suggest-user', '--agent-name', name)
+  for (const [name, login] of [
+    ['Феникс', 'feniks'], ['Луна fixture', 'luna-fixture-3'], ['ROOT', 'root-2'], ['🛰️ North  Star!', 'north-star'],
+    ['42 Бота', 'agent-42-bota'], ['✨', 'agent'], ['A'.repeat(50), 'a'.repeat(32)],
+  ] as const) {
+    const result = suggest(name)
+    expect(result.code, result.text).toBe(0)
+    // The host may already have the example agent's home directory.
+    if (existsSync(join('/home', login))) {
+      expect(result.text.trim()).not.toBe(login)
+      expect(result.text.trim()).toMatch(/^[a-z][a-z0-9-]{0,28}-[0-9]+$/)
+    } else {
+      expect(result.text.trim()).toBe(login)
+    }
+  }
+  expect(suggest('unavailable').code).not.toBe(0)
+  expect(command(repo, env, 'bash', './install.sh', '--suggest-user').code).not.toBe(0)
+  expect(existsSync(join(repo, 'plugin/.env'))).toBe(false)
+  expect(existsSync(join(home, '.config'))).toBe(false)
+  expect(existsSync(env.SETUP_CALLS)).toBe(false)
+})
+
+test('a chosen service login must match the effective account before setup touches Telegram or systemd', () => {
+  const { repo, env, home } = checkout()
+  const current = command(repo, env, 'id', '-un').text.trim()
+  const other = current === 'luna' ? 'nova' : 'luna'
+  const install = (login: string) => command(repo, env, 'bash', './install.sh',
+    '--non-interactive', '--service-user', login, '--agent-name', 'Феникс', '--owner-id', '42', '--start')
+  for (const login of [other, 'root', '../unsafe', 'two names']) {
+    const failed = install(login)
+    expect(failed.code).not.toBe(0)
+    expect(failed.text).toContain('Linux')
+    expect(failed.text).not.toContain(token)
+  }
+  expect(existsSync(join(repo, 'plugin/.env'))).toBe(false)
+  expect(existsSync(join(home, '.config'))).toBe(false)
+  expect(existsSync(env.SETUP_CALLS)).toBe(false)
+  const result = install(current)
+  expect(result.code, result.text).toBe(0)
+  expect(readFileSync(env.SETUP_CALLS, 'utf8')).toContain('loginctl enable-linger ' + current)
+  expect(readFileSync(join(repo, 'plugin/.env'), 'utf8')).toContain('KROT_CODEX_AGENT_NAME="Феникс"')
+})
+
+test('interactive install offers a login before pairing and skips the choice on repeat', () => {
+  const { root, repo, env } = checkout()
+  writeFileSync(join(root, 'bin/getent'), '#!/bin/bash\nexit 2\n', { mode: 0o700 })
+  const current = command(repo, env, 'id', '-un').text.trim()
+  const interactive = (answers: string) => {
+    const result = Bun.spawnSync(['script', '-qec', 'bash ./install.sh --owner-id 42', '/dev/null'], {
+      cwd: repo, env, stdin: Buffer.from(answers), stdout: 'pipe', stderr: 'pipe', timeout: 5000,
+    })
+    return { code: result.exitCode, text: result.stdout.toString() + result.stderr.toString() }
+  }
+  const mismatch = interactive('Полярная звезда\n' + (current === 'luna' ? 'nova' : 'luna') + '\n')
+  expect(mismatch.text).toContain('polyarnaya-zvezda')
+  expect(mismatch.code).toBe(1)
+  expect(existsSync(env.SETUP_CALLS)).toBe(false)
+  const first = interactive('Полярная звезда\n\n')
+  expect(first.code, first.text).toBe(0)
+  expect(first.text).toContain('Логин Linux')
+  const file = join(repo, 'plugin/.env')
+  const saved = readFileSync(file, 'utf8')
+  expect(saved).toContain('KROT_CODEX_AGENT_NAME="Полярная звезда"')
+  const repeat = interactive('\n')
+  expect(repeat.code, repeat.text).toBe(0)
+  expect(repeat.text).not.toContain('Логин Linux')
+  expect(readFileSync(file, 'utf8')).toBe(saved)
 })
 
 test('install configures a private owner and checks doctor without starting the bot by default', () => {

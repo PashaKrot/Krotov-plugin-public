@@ -3,6 +3,7 @@
 For a first installation on Ubuntu or Debian, follow the [step-by-step guide](quickstart.md).
 Once configured, run `bun run doctor` from `plugin/` as the bridge user before starting polling.
 The [user service example](../../examples/krotov-telegram.service) covers the standard single-user install.
+Choose a dedicated Linux account before signing in to Codex. Run `./install.sh --suggest-user --agent-name "Luna"` on the target host to suggest a free login or choose your own. The installer does not create accounts. Run `./install.sh --service-user luna --start` from the chosen account's checkout, replacing `luna` with the selected login.
 See [learning from conversations](learning.md) to enable the optional background review and `/memory` commands.
 See [Claude migration compatibility](claude-compatibility.md) for YAML permission policies, prompt commands and side questions.
 
@@ -27,7 +28,7 @@ The Telegram bridge runs as a dedicated non-root service user and serves one own
 - For an existing host-managed Codex App Server, follow the [local relay setup](root-backend.md).
   The relay uses a root-owned configuration file and the Telegram process runs as its own non-root user.
 - Set `KROT_CODEX_AGENT_ID` to match the destination identifier used by an external service.
-  The default is `krotov`. The webhook also accepts a request for the local bridge with `agentId` omitted.
+  The webhook default `krotov` is independent of the Linux login. The webhook also accepts a request for the local bridge with `agentId` omitted.
 - Set `GROQ_API_KEY` to enable voice transcription. Photos are sent to Codex as image input. Documents up to 20 MB are stored in the private Telegram inbox. Codex receives the local path and up to 64 KiB of content for UTF-8 text documents.
 - Telegram albums are collected into one turn using `album.flush_ms`.
   While an owner turn is active, an assembled album can be delivered to that
