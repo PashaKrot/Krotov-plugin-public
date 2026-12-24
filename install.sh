@@ -28,7 +28,7 @@ usage() {
 Для автоматизации используйте приватный файл с токеном или TELEGRAM_BOT_TOKEN.
 Если ID владельца известен, передайте --owner-id или TELEGRAM_OWNER_ID.
 При повторном запуске используется сохранённый plugin/.env.
---suggest-user предлагает свободный логин Linux по имени агента и завершает работу без установки.
+--suggest-user выводит свободный логин Linux из имени агента без установки и создания пользователя.
 --service-user проверяет, что вход выполнен под выбранным обычным пользователем Linux.
 --approval-mode risky пропускает обычную диагностику и оставляет карточки для действий с риском.
 --approval-mode standard возвращает обычную обработку подтверждений Codex.
@@ -56,7 +56,7 @@ suggest_login() {
     esac
   done
   base=${base%-}
-  if [[ -z $base ]]; then base=agent; fi
+  [[ -n $base ]] || setup_fail 'Для логина укажи имя агента латиницей или его Telegram @username.'
   if [[ $base == [0-9]* ]]; then base=agent-$base; fi
 
   for ((i=1; i<=100; i++)); do
@@ -120,17 +120,6 @@ if (( suggest_user )); then
 fi
 
 current_user=$(id -un) || setup_fail 'Не удалось определить текущего пользователя Linux.'
-if [[ -z $service_user && ! -e $setup_repo/plugin/.env && ! -L $setup_repo/plugin/.env ]] &&
-   (( ! dry_run && ! non_interactive && EUID != 0 )) && [[ -t 0 ]]; then
-  if [[ -z $agent_name ]]; then
-    read -r -p 'Имя агента для подбора логина (Enter — взять имя из Telegram позже) ' agent_name
-  fi
-  if [[ -n $agent_name ]]; then
-    suggestion=$(suggest_login "$agent_name")
-    printf 'Для новой учётной записи Linux можно использовать %s.\n' "$suggestion"
-  fi
-  read -r -p "Логин Linux для службы (Enter — текущий $current_user) " service_user
-fi
 if [[ -n $service_user ]]; then
   [[ $service_user != root && $service_user == "$current_user" && $EUID != 0 ]] ||
     setup_fail 'Для установки войди под выбранным обычным пользователем Linux и повтори запуск из его копии репозитория. Установщик не создаёт и не переключает пользователей.'
@@ -188,6 +177,9 @@ if [[ -e $env_file || -L $env_file ]]; then
     tmp_env=''
   fi
 else
+  if [[ -z $agent_name && -z $token_file && -z $setup_token && $non_interactive == 0 && -t 0 ]]; then
+    read -r -p 'Как будут звать вашего агента? (Enter — взять имя бота из Telegram) ' agent_name
+  fi
   workspace=$(private_dir "$workspace")
   state=$(private_dir "$state")
   [[ $workspace != / && $state != / && $state != "$workspace" && $state != "$workspace/"* ]] ||

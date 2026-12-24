@@ -78,7 +78,7 @@ esac
   const suggest = (name: string) => command(repo, env, 'bash', './install.sh', '--suggest-user', '--agent-name', name)
   for (const [name, login] of [
     ['Феникс', 'feniks'], ['Луна fixture', 'luna-fixture-3'], ['ROOT', 'root-2'], ['🛰️ North  Star!', 'north-star'],
-    ['42 Бота', 'agent-42-bota'], ['✨', 'agent'], ['A'.repeat(50), 'a'.repeat(32)],
+    ['42 Бота', 'agent-42-bota'], ['A'.repeat(50), 'a'.repeat(32)],
   ] as const) {
     const result = suggest(name)
     expect(result.code, result.text).toBe(0)
@@ -90,6 +90,7 @@ esac
       expect(result.text.trim()).toBe(login)
     }
   }
+  expect(suggest('✨').code).not.toBe(0)
   expect(suggest('unavailable').code).not.toBe(0)
   expect(command(repo, env, 'bash', './install.sh', '--suggest-user').code).not.toBe(0)
   expect(existsSync(join(repo, 'plugin/.env'))).toBe(false)
@@ -118,30 +119,51 @@ test('a chosen service login must match the effective account before setup touch
   expect(readFileSync(join(repo, 'plugin/.env'), 'utf8')).toContain('KROT_CODEX_AGENT_NAME="Феникс"')
 })
 
-test('interactive install offers a login before pairing and skips the choice on repeat', () => {
-  const { root, repo, env } = checkout()
-  writeFileSync(join(root, 'bin/getent'), '#!/bin/bash\nexit 2\n', { mode: 0o700 })
-  const current = command(repo, env, 'id', '-un').text.trim()
-  const interactive = (answers: string) => {
-    const result = Bun.spawnSync(['script', '-qec', 'bash ./install.sh --owner-id 42', '/dev/null'], {
-      cwd: repo, env, stdin: Buffer.from(answers), stdout: 'pipe', stderr: 'pipe', timeout: 5000,
-    })
-    return { code: result.exitCode, text: result.stdout.toString() + result.stderr.toString() }
-  }
-  const mismatch = interactive('Полярная звезда\n' + (current === 'luna' ? 'nova' : 'luna') + '\n')
-  expect(mismatch.text).toContain('polyarnaya-zvezda')
-  expect(mismatch.code).toBe(1)
-  expect(existsSync(env.SETUP_CALLS)).toBe(false)
-  const first = interactive('Полярная звезда\n\n')
-  expect(first.code, first.text).toBe(0)
-  expect(first.text).toContain('Логин Linux')
+function interactiveInstall(repo: string, env: NodeJS.ProcessEnv, answers: string, known = false) {
+  const cmd = 'bash ./install.sh --owner-id 42' + (known ? ' --agent-name "Полярная звезда"' : '')
+  const result = Bun.spawnSync(['script', '-E', 'never', '-qec', cmd, '/dev/null'], {
+    cwd: repo, env, stdin: Buffer.from(answers), stdout: 'pipe', stderr: 'pipe', timeout: 5000,
+  })
+  const text = result.stdout.toString() + result.stderr.toString()
+  expect(text).not.toContain('Логин Linux')
+  expect(text).not.toContain('Для новой учётной записи')
+  expect(text).not.toContain(token)
+  expect(result.exitCode, text).toBe(0)
+  return text
+}
+
+test('first install asks only for the agent name and preserves the profile on repeat', () => {
+  const { repo, env, home } = checkout()
+  const first = interactiveInstall(repo, { ...env, TELEGRAM_BOT_TOKEN: '' }, 'Полярная звезда\n' + token + '\n')
+  expect(first.match(/Как будут звать вашего агента\?/g)).toHaveLength(1)
   const file = join(repo, 'plugin/.env')
   const saved = readFileSync(file, 'utf8')
   expect(saved).toContain('KROT_CODEX_AGENT_NAME="Полярная звезда"')
-  const repeat = interactive('\n')
-  expect(repeat.code, repeat.text).toBe(0)
-  expect(repeat.text).not.toContain('Логин Linux')
+  const profile = join(home, 'krotov-workspace/AGENTS.md')
+  expect(readFileSync(profile, 'utf8')).toContain('Твоё имя — Полярная звезда.')
+  const repeat = interactiveInstall(repo, env, '\n')
+  expect(repeat).not.toContain('Как будут звать')
   expect(readFileSync(file, 'utf8')).toBe(saved)
+})
+
+test('a known name goes straight into the profile without another question', () => {
+  const { repo, env, home } = checkout()
+  const text = interactiveInstall(repo, { ...env, TELEGRAM_BOT_TOKEN: '' }, token + '\n', true)
+  expect(text).not.toContain('Как будут звать')
+  expect(readFileSync(join(home, 'krotov-workspace/AGENTS.md'), 'utf8')).toContain('Твоё имя — Полярная звезда.')
+})
+
+test('Enter uses the existing Telegram display name in the profile', () => {
+  const { repo, env, home } = checkout()
+  interactiveInstall(repo, { ...env, TELEGRAM_BOT_TOKEN: '' }, '\n' + token + '\n')
+  expect(readFileSync(join(home, 'krotov-workspace/AGENTS.md'), 'utf8')).toContain('Твоё имя — Личный помощник.')
+})
+
+test('an available Telegram token provides the name without prompting', () => {
+  const { repo, env, home } = checkout()
+  const text = interactiveInstall(repo, env, '\n')
+  expect(text).not.toContain('Как будут звать')
+  expect(readFileSync(join(home, 'krotov-workspace/AGENTS.md'), 'utf8')).toContain('Твоё имя — Личный помощник.')
 })
 
 test('install configures a private owner and checks doctor without starting the bot by default', () => {

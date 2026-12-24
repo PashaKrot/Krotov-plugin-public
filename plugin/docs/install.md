@@ -3,7 +3,7 @@
 For a first installation on Ubuntu or Debian, follow the [step-by-step guide](quickstart.md).
 Once configured, run `bun run doctor` from `plugin/` as the bridge user before starting polling.
 The [user service example](../../examples/krotov-telegram.service) covers the standard single-user install.
-Choose a dedicated Linux account before signing in to Codex. Run `./install.sh --suggest-user --agent-name "Luna"` on the target host to suggest a free login or choose your own. The installer does not create accounts. Run `./install.sh --service-user luna --start` from the chosen account's checkout, replacing `luna` with the selected login.
+Use the agent's existing name or ask for it once. Derive a new Linux login on the target host with `./install.sh --suggest-user --agent-name "Luna"`. The administrator creates the account. Keep any existing account dedicated to this bot. After signing in to Codex as the service user, pass the original name to `./install.sh --agent-name "Luna" --start` to populate the profile. The installer does not ask for a separate login.
 See [learning from conversations](learning.md) to enable the optional background review and `/memory` commands.
 See [Claude migration compatibility](claude-compatibility.md) for YAML permission policies, prompt commands and side questions.
 
