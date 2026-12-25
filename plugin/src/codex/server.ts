@@ -53,7 +53,7 @@ import { collectDoctorReport, DoctorCommand, runDoctorConfigCheck, runDoctorRepo
 import { ErrorJournal, errorLogDays } from './error-log.js'
 import { claudeArchiveContext, claudeArchiveDates, claudeArchiveSessions, formatConversation,
   readClaudeArchive, sendConversation } from './conversation-export.js'
-import { CodexInbox, type InboxReply } from './inbox.js'
+import { collectableDocument, CodexInbox, type InboxReply } from './inbox.js'
 import { startExternalTasks } from './external.js'
 import { deliverGoalFiles, savedGoalAnswer, savedTurnAnswer, shouldRecoverGoal } from './goal-delivery.js'
 import { deliverReplyPart, plannedTextParts, type PartStatus } from './reply-delivery.js'
@@ -1403,6 +1403,21 @@ async function main(): Promise<void> {
 
     let rejectedSteerTurn: string | undefined
     let queuedAutoReplyAttempted = false
+    let attachmentPairTimer: ReturnType<typeof setTimeout> | undefined
+
+    function waitForAttachmentPair(): boolean {
+      const delay = inbox.attachmentPairDelay()
+      if (delay === 0) {
+        clearTimeout(attachmentPairTimer)
+        attachmentPairTimer = undefined
+        return false
+      }
+      attachmentPairTimer ??= setTimeout(() => {
+        attachmentPairTimer = undefined
+        resumeInbox()
+      }, delay)
+      return true
+    }
 
     function queuedText(message: Message): boolean {
       return message.message_id > 0 && !!message.text?.trim() && !message.reply_to_message &&
@@ -1412,9 +1427,9 @@ async function main(): Promise<void> {
     function steerQueuedText(): boolean {
       const turn = codex.steerableTurn
       if (stopping || recoveringInbox || !turn || turn === rejectedSteerTurn) return false
-      if (inbox.uncertainFollowUp) return true
+      if (inbox.uncertainFollowUp || waitForAttachmentPair()) return true
       try {
-        const messages = inbox.claimQueuedText(queuedText)
+        const messages = inbox.claimQueuedText(message => queuedText(message) || collectableDocument(message))
         if (!messages) return false
         void steerClaimed(messages, turn, true).catch(() => log.warn('Could not route queued Telegram text'))
         return true
@@ -1537,7 +1552,8 @@ async function main(): Promise<void> {
 
     async function acceptInput(message: Message): Promise<void> {
       try {
-        const outcome = inbox.receive(message)
+        const outcome = inbox.receive(message, false, candidate =>
+          !(selfRestartEnabled && ownerRequestedBridgeRestart(restartOwnerText(candidate), !proxy)))
         if (outcome === 'full') {
           await send('Очередь заполнена. Отправь это сообщение позже.')
         } else if (outcome === 'accepted') {
@@ -1692,7 +1708,7 @@ async function main(): Promise<void> {
           if (outcome === 'accepted' && launchSideReply(ctx.message, stopEpoch)) return
         } catch { log.warn('Could not persist the Telegram side question') }
       }
-      if (!action && !queuedText(ctx.message) && inbox.size === 0 && !ctx.message.media_group_id && turnId &&
+      if (!action && !queuedText(ctx.message) && !collectableDocument(ctx.message) && inbox.size === 0 && !ctx.message.media_group_id && turnId &&
           (text || hasMedia(ctx.message) || hasRichBody(ctx.message) || unhandledContentKeys(ctx.message).length)) {
         try {
           const outcome = inbox.beginFollowUp(ctx.message)
@@ -1836,6 +1852,7 @@ async function main(): Promise<void> {
           goalActive || externalQuestion || codex.isRunning) return
       try { restartHandoff?.recover(inbox) } catch { log.warn('Could not restore a saved restart verification') }
       let messages: Message[] | undefined
+      if (waitForAttachmentPair()) return
       try { messages = inbox.take(queuedText)
         queuedAutoReplyAttempted = false } catch {
         log.warn('Could not claim the next Telegram message')
