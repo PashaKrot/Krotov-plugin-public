@@ -200,3 +200,43 @@ test('does not bypass an older quoted message or merge across a synthetic task',
     expect(inbox.take(eligible)?.map(item => item.message_id)).toEqual([9])
   } finally { rmSync(root, { force: true, recursive: true }) }
 })
+
+test('keeps an adjacent owner instruction and forwarded document together across restart', () => {
+  for (const documentFirst of [false, true]) {
+    const root = mkdtempSync(join(tmpdir(), 'krot-document-pair-'))
+    try {
+      const current = new CodexInbox(root, owner.id)
+      const document = { file_id: 'document', file_unique_id: 'document' }
+      const forwarded = { type: 'hidden_user' as const, date: 1, sender_user_name: 'Example author' }
+      const text = message(documentFirst ? 12 : 11, { text: 'Read the attached brief' })
+      const file = message(documentFirst ? 11 : 12, { document, caption: 'Original caption', forward_origin: forwarded })
+      const [first, second] = documentFirst ? [file, text] : [text, file]
+      current.receive(first, false, () => true)
+      expect(current.attachmentPairDelay()).toBeGreaterThan(0)
+      expect(new CodexInbox(root, owner.id).attachmentPairDelay()).toBeGreaterThan(0)
+      expect(current.attachmentPairDelay(Date.now() + 2_001)).toBe(0)
+      current.receive(second, false, () => true)
+      const recovered = new CodexInbox(root, owner.id)
+      expect(recovered.attachmentPairDelay(1_200)).toBe(0)
+      expect(recovered.receive(file, false, () => true)).toBe('duplicate')
+      expect(recovered.claimQueuedText(item => !!item.text)).toEqual([text, file])
+      recovered.finishFollowUp(text.message_id, true)
+      expect(recovered.take()).toEqual([text, file])
+    } finally { rmSync(root, { force: true, recursive: true }) }
+  }
+})
+
+test('keeps spaced messages and quoted documents separate', () => {
+  const root = mkdtempSync(join(tmpdir(), 'krot-document-separate-'))
+  try {
+    const inbox = new CodexInbox(root, owner.id)
+    const document = { file_id: 'document', file_unique_id: 'document' }
+    const text = message(11, { text: 'Read the attached brief' })
+    inbox.receive(text, false, () => true)
+    inbox.receive(message(12, { document, date: 5 }), false, () => true)
+    inbox.receive(message(13, { text: 'Reply to the quoted file', date: 8 }), false, () => true)
+    inbox.receive(message(14, { document, date: 8, reply_to_message: text }), false, () => true)
+    expect(inbox.size).toBe(4)
+    expect(inbox.take()?.map(item => item.message_id)).toEqual([11])
+  } finally { rmSync(root, { force: true, recursive: true }) }
+})

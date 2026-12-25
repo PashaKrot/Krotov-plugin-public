@@ -8,6 +8,24 @@ import type { PartStatus } from './reply-delivery.js'
 
 const filename = 'codex-inbox.json'
 const limit = 16
+const attachmentPairWindowMs = 2_000
+
+function attachmentPairKind(message: Message): 'text' | 'document' | undefined {
+  if (message.message_id <= 0 || message.reply_to_message || message.media_group_id) return
+  if (message.document && !message.animation) return 'document'
+  if (!message.forward_origin && message.text?.trim() && !message.text.trimStart().startsWith('/')) return 'text'
+}
+
+function isAttachmentPair(first: Message, second: Message): boolean {
+  const firstKind = attachmentPairKind(first)
+  const secondKind = attachmentPairKind(second)
+  return firstKind !== undefined && secondKind !== undefined && firstKind !== secondKind &&
+    second.message_id === first.message_id + 1 &&
+    second.date >= first.date && (second.date - first.date) * 1_000 <= attachmentPairWindowMs
+}
+export function collectableDocument(message: Message): boolean {
+  return attachmentPairKind(message) === 'document'
+}
 export type InboxReply = { text: string; files: string[]; replyTo?: number }
 type Work = { continuation?: ContinuationContext; lease?: LeaseTicket; mayRestartBridge?: true;
   verificationEligible?: true; voiceTaskText?: string }
@@ -16,7 +34,7 @@ type Outcome = { stage: 'claimed' } | { stage: 'running'; turnId?: string } |
     delivery?: Record<string, PartStatus>; textPlan?: string[] }
 type Active = { messages: Message[]; outcome: Outcome; work?: Work }
 type Pending = { ready: Message[][]; albums: Record<string, Message[]>; accepted: number[]; active?: Active;
-  followUp?: Message[]; followUpIndex?: number }
+  followUp?: Message[]; followUpIndex?: number; attachmentPairWait?: { id: number; until: number } }
 
 export class CodexInbox {
   private state: Pending = { ready: [], albums: {}, accepted: [] }
@@ -44,6 +62,14 @@ export class CodexInbox {
     return this.state.ready.length
   }
 
+  attachmentPairDelay(now = Date.now()): number {
+    const [group] = this.state.ready
+    if (this.state.ready.length !== 1 || group?.length !== 1 || !attachmentPairKind(group[0]!)) return 0
+    const wait = this.state.attachmentPairWait
+    if (wait?.id !== group[0]!.message_id || !Number.isFinite(wait.until)) return 0
+    return Math.max(0, Math.min(attachmentPairWindowMs, wait.until - now))
+  }
+
   get recoveredAlbums(): Record<string, Message[]> {
     return this.state.albums
   }
@@ -67,7 +93,11 @@ export class CodexInbox {
 
   claimQueuedText(eligible: (message: Message) => boolean): Message[] | undefined {
     const [group, ...ready] = this.state.ready
-    if (this.state.followUp || group?.length !== 1 || !eligible(group[0]!)) return
+    if (this.state.followUp || !group) return
+    const single = group.length === 1 && eligible(group[0]!)
+    const pair = group.length === 2 &&
+      (isAttachmentPair(group[0]!, group[1]!) || isAttachmentPair(group[1]!, group[0]!)) && group.some(eligible)
+    if (!single && !pair) return
     this.save({ ...this.state, ready, followUp: group, followUpIndex: 0 })
     return group
   }
@@ -81,22 +111,35 @@ export class CodexInbox {
     }
   }
 
-  receive(message: Message, prioritize = false): 'accepted' | 'duplicate' | 'full' {
+  receive(message: Message, prioritize = false, canPair?: (message: Message) => boolean): 'accepted' | 'duplicate' | 'full' {
     if (!this.isOwner(message)) throw new Error('Codex inbox owner mismatch')
     if (this.state.accepted.includes(message.message_id)) return 'duplicate'
     const group = message.media_group_id
     if (group && !/^[a-zA-Z0-9_-]{1,64}$/.test(group)) throw new Error('Invalid Telegram media group')
     const count = this.state.ready.length + Object.keys(this.state.albums).length + Number(!!this.state.followUp)
-    if (count >= limit && (!group || !Object.hasOwn(this.state.albums, group))) return 'full'
+    const tail = this.state.ready.at(-1)
+    const previous = tail?.length === 1 ? tail[0] : undefined
+    const waitsForPair = !prioritize && !group && canPair?.(message) && attachmentPairKind(message)
+    const pair = waitsForPair && previous && canPair?.(previous) && isAttachmentPair(previous, message)
+    if (count >= limit && !pair && (!group || !Object.hasOwn(this.state.albums, group))) return 'full'
     const accepted = [...this.state.accepted.slice(-299), message.message_id]
     if (group) {
       const existing = Object.hasOwn(this.state.albums, group) ? this.state.albums[group]! : []
       if (existing.length >= 10) return 'full'
       this.save({ ...this.state, accepted, albums: { ...this.state.albums, [group]: [...existing, message] } })
     } else {
-      const ready = prioritize ? [[message], ...this.state.ready] : [...this.state.ready, [message]]
+      const ready = [...this.state.ready]
+      if (pair && previous) {
+        // Keep the owner's instruction first even when Telegram delivered the document first.
+        ready[ready.length - 1] = collectableDocument(previous) ? [message, previous] : [previous, message]
+      }
+      else if (prioritize) ready.unshift([message])
+      else ready.push([message])
       const followUpIndex = this.state.followUpIndex
-      this.save({ ...this.state, accepted, ready,
+      const attachmentPairWait = waitsForPair && !pair
+        ? { id: message.message_id, until: Date.now() + attachmentPairWindowMs }
+        : undefined
+      this.save({ ...this.state, accepted, ready, attachmentPairWait,
         ...(prioritize && followUpIndex !== undefined ? { followUpIndex: followUpIndex + 1 } : {}) })
     }
     return 'accepted'
